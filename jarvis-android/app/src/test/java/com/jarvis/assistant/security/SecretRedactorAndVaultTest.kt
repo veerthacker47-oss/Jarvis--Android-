@@ -34,6 +34,20 @@ class SecretRedactorAndVaultTest {
     }
 
     @Test
+    fun redactHandlesNullEmptyAndJsonHeadersSafely() {
+        SecretRedactor.clearRegistered()
+        assertEquals("", SecretRedactor.redact(null))
+        assertEquals("", SecretRedactor.redact(""))
+        assertEquals("Normal diagnostic line", SecretRedactor.redact("Normal diagnostic line"))
+
+        val jsonPayload = """{"apiKey":"sk-ant-secretvalue123456","x-goog-api-key":"secret-header-token"}"""
+        val scrubbed = SecretRedactor.redact(jsonPayload)
+        assertFalse(scrubbed.contains("sk-ant-secretvalue123456"))
+        assertFalse(scrubbed.contains("secret-header-token"))
+        assertTrue(scrubbed.contains("[REDACTED"))
+    }
+
+    @Test
     fun encryptedVaultPersistsAcrossReloadWithoutPlaintextOnDisk() {
         SecretRedactor.clearRegistered()
         val dir = Files.createTempDirectory("jarvis_vault_test").toFile()

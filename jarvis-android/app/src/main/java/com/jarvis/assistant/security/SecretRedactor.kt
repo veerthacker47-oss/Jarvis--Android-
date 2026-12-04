@@ -39,8 +39,9 @@ object SecretRedactor {
     }
 
     fun redact(input: String?): String {
-        if (input.isNullOrEmpty()) return ""
-        var output = input
+        val text = input ?: return ""
+        if (text.isEmpty()) return ""
+        var output: String = text
         for (secret in registeredSecrets) {
             if (secret.isNotEmpty() && output.contains(secret)) {
                 output = output.replace(secret, "[REDACTED_KEY]")

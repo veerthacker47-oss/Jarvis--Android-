@@ -12,7 +12,7 @@
 | Check | Status | Details |
 | :--- | :--- | :--- |
 | Main Kotlin Sources | **Verified (`60` files)** | Every `.kt` file verified under `com.jarvis.assistant.*` with matching directory/package names and `0` unresolved internal imports. |
-| Unit & Robolectric Tests | **Verified (`11` files, `34` `@Test` functions)** | All test package paths, signatures, `@Config(sdk = [34])` Robolectric runners, and imports verified. |
+| Unit & Robolectric Tests | **Verified (`11` files, `35` `@Test` functions)** | All test package paths, signatures, `@Config(sdk = [34])` Robolectric runners, and imports verified. |
 | XML & Manifest Resources | **Verified (`9` XML files)** | Validated XML syntax, all `8` manifest components (`JarvisApplication`, `MainActivity`, `JarvisVoiceService`, `ScreenCaptureService`, `JarvisAccessibilityService`, `JarvisNotificationListenerService`, `ReminderReceiver`, `BootReceiver`), and 100% resolution of `@string`, `@xml`, `@style`, `@mipmap`, `@drawable`, and Kotlin `R.*` refs. |
 | Clean-Room MIT Compliance | **Verified (`0` violations)** | `LICENSE` (MIT) and `NOTICE.md` cover all dependencies (AndroidX/Room/WorkManager, Kotlin/KSP/Serialization, OkHttp, Jsoup, Google ML Kit Text Recognition, JUnit 4, Robolectric). All source code is independently authored without copyleft external files. |
 | Gradle Wrapper & Versions | **Verified** | `gradlew` executable (`+x` preserved), `gradle-wrapper.jar`, `gradle-8.11.1-bin.zip`, AGP `8.7.3`, Kotlin `2.1.0`, KSP `2.1.0-1.0.29`, Room `2.7.0` (`exportSchema = true` + `app/schemas/` v2), `suppressUnsupportedCompileSdk=36` in `gradle.properties`. |
@@ -46,7 +46,7 @@
 
 | Test Suite | `@Test` Count | Executed Here? | Coverage |
 | :--- | :---: | :---: | :--- |
-| `SecretRedactorAndVaultTest.kt` | 2 | **Not Executed** *(no JDK in container)* | AES-256-GCM vault round-trip, secret redaction across logs/errors |
+| `SecretRedactorAndVaultTest.kt` | 3 | **Not Executed** *(no JDK in container)* | AES-256-GCM vault round-trip, secret redaction across logs/errors, safe null/empty handling |
 | `ProviderRouterFallbackTest.kt` | 3 | **Not Executed** *(no JDK in container)* | Capability routing, 429/402/500 failover, multi-key rotation, OmniRoute headers |
 | `VoiceActivityDetectorTest.kt` | 3 | **Not Executed** *(no JDK in container)* | Voice onset detection, noise floor tracking, barge-in threshold |
 | `HumanFacePointCloudTest.kt` | 1 | **Not Executed** *(no JDK in container)* | Point-cloud geometry density & white-particle constraint |
@@ -57,7 +57,7 @@
 | `JarvisDatabaseAndMemoryTest.kt` | 4 | **Not Executed** *(no JDK in container)* | Room v2 CRUD/search, schema v1->v2 migration, memory/chat separation, OTP/key rejection |
 | `NaturalLanguageReminderParserTest.kt` | 5 | **Not Executed** *(no JDK in container)* | Relative/absolute/recurring English parsing, timezone handling, ambiguity detection |
 | `ReminderSchedulerAndReceiversTest.kt` | 3 | **Not Executed** *(no JDK in container)* | Exact vs inexact alarm fallback, notification trigger/complete, boot & WorkManager sweep |
-| **Total** | **34** | **0 executed locally** | Run via GitHub Actions `./gradlew testDebugUnitTest` on push |
+| **Total** | **35** | **0 executed locally** | Run via GitHub Actions `./gradlew testDebugUnitTest` on push |
 
 ---
 

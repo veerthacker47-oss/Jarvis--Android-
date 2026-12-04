@@ -271,7 +271,7 @@ Allowed statuses: `Implemented` | `Partially Implemented` | `Not Implemented` | 
 | 207 | Runs Kotlin compilation. | Implemented | Not Implemented | Pending CI (`./gradlew clean testDebugUnitTest lintDebug assembleDebug`) — JDK/Android SDK not in container |
 | 208 | Checks manifest permissions and declarations. | Not Implemented | Partially Implemented | Static manifest & `allowBackup="false"` security audit passed; `lintDebug` runs in CI |
 | 209 | Tests first-launch onboarding. | Not Implemented | Not Implemented | Covered in `GALAXY_A17_TESTING_CHECKLIST.md` (manual/device verification pending) |
-| 210 | Tests API configuration. | Not Implemented | Partially Implemented | 2 `@Test` cases written (`SecretRedactorAndVaultTest`), awaiting CI Gradle run |
+| 210 | Tests API configuration. | Not Implemented | Partially Implemented | 3 `@Test` cases written (`SecretRedactorAndVaultTest`), awaiting CI Gradle run |
 | 211 | Tests provider switching. | Not Implemented | Partially Implemented | 3 `@Test` cases written (`ProviderRouterFallbackTest`), awaiting CI Gradle run |
 | 212 | Tests provider fallback behaviour. | Not Implemented | Partially Implemented | MockWebServer fallback & cooldown tests written (`ProviderRouterFallbackTest`), awaiting CI Gradle run |
 | 213 | Tests chatbot conversations. | Not Implemented | Not Implemented | Covered in `GALAXY_A17_TESTING_CHECKLIST.md` (manual/device verification pending) |
