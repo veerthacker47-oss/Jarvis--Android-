@@ -26,26 +26,30 @@ jobs:
 
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v4
+        with:
+          cache-dependency-path: |
+            jarvis-android/gradle/wrapper/gradle-wrapper.properties
+            jarvis-android/**/*.gradle*
+            jarvis-android/app/build.gradle.kts
 
       - name: Make gradlew executable
-        run: chmod +x ./gradlew
-        working-directory: jarvis-android
+        run: chmod +x jarvis-android/gradlew
 
       - name: Clean Gradle Build
-        run: ./gradlew clean --stacktrace
         working-directory: jarvis-android
+        run: ./gradlew clean --stacktrace
 
       - name: Run Unit & Robolectric Tests
-        run: ./gradlew testDebugUnitTest --stacktrace
         working-directory: jarvis-android
+        run: ./gradlew testDebugUnitTest --stacktrace
 
       - name: Run Android Lint
-        run: ./gradlew lintDebug --stacktrace
         working-directory: jarvis-android
+        run: ./gradlew lintDebug --stacktrace
 
       - name: Build Debug APK
-        run: ./gradlew assembleDebug --stacktrace
         working-directory: jarvis-android
+        run: ./gradlew assembleDebug --stacktrace
 
       - name: Verify Generated APK Artifact
         working-directory: jarvis-android
