@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">J.A.R.V.I.S.</string>
+    <string name="accessibility_service_description">Permits J.A.R.V.I.S. to read visible UI elements and perform user-approved actions such as tapping, scrolling, and typing in supported apps.</string>
+    <string name="notification_listener_label">J.A.R.V.I.S. Notification Reader</string>
+</resources>

@@ -1,0 +1,718 @@
+package com.jarvis.assistant.ui.assistant
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Add
+import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.DeleteOutline
+import androidx.compose.material.icons.outlined.Edit
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.unit.dp
+import com.jarvis.assistant.domain.model.MemoryEntry
+import com.jarvis.assistant.domain.model.NoteEntry
+import com.jarvis.assistant.domain.model.RecurrenceRule
+import com.jarvis.assistant.domain.model.ReminderEntry
+import com.jarvis.assistant.scheduling.NaturalLanguageReminderParser
+import com.jarvis.assistant.scheduling.ReminderParseOutcome
+import com.jarvis.assistant.ui.state.JarvisMainViewModel
+import com.jarvis.assistant.ui.state.JarvisUiState
+import com.jarvis.assistant.ui.theme.JarvisColors
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import java.util.TimeZone
+
+private enum class AssistantPanelTab(val label: String) {
+    MEMORY("Memory"),
+    NOTES("Notes"),
+    REMINDERS("Reminders"),
+    HISTORY("Task Log")
+}
+
+private enum class ReminderFilter(val label: String) {
+    ALL("All"),
+    UPCOMING("Upcoming"),
+    MISSED("Missed"),
+    COMPLETED("Done")
+}
+
+@Composable
+fun MemoryNotesRemindersSheet(
+    uiState: JarvisUiState,
+    viewModel: JarvisMainViewModel,
+    onClose: () -> Unit
+) {
+    var tab by remember { mutableStateOf(AssistantPanelTab.MEMORY) }
+    var searchQuery by remember { mutableStateOf("") }
+    var reminderFilter by remember { mutableStateOf(ReminderFilter.ALL) }
+    var nlpInput by remember { mutableStateOf("") }
+
+    var editingMemory by remember { mutableStateOf<MemoryEntry?>(null) }
+    var showMemoryDialog by remember { mutableStateOf(false) }
+
+    var editingNote by remember { mutableStateOf<NoteEntry?>(null) }
+    var showNoteDialog by remember { mutableStateOf(false) }
+
+    var editingReminder by remember { mutableStateOf<ReminderEntry?>(null) }
+    var showReminderDialog by remember { mutableStateOf(false) }
+
+    val dateFmt = remember { SimpleDateFormat("MMM d, HH:mm", Locale.getDefault()) }
+    val fieldColors = OutlinedTextFieldDefaults.colors(
+        focusedContainerColor = JarvisColors.SurfaceDark,
+        unfocusedContainerColor = JarvisColors.SurfaceDark,
+        focusedBorderColor = JarvisColors.AccentSilver,
+        unfocusedBorderColor = JarvisColors.Hairline,
+        focusedTextColor = JarvisColors.TextPrimary,
+        unfocusedTextColor = JarvisColors.TextPrimary
+    )
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(JarvisColors.Obsidian)
+            .padding(16.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Column {
+                Text("PERSONAL ASSISTANT DATA", style = MaterialTheme.typography.labelMedium, color = JarvisColors.AccentIce)
+                Text("Memory, Notes, Reminders & History", style = MaterialTheme.typography.headlineSmall, color = JarvisColors.TextPrimary)
+            }
+            IconButton(onClick = onClose) {
+                Icon(Icons.Outlined.Close, contentDescription = "Close", tint = JarvisColors.TextSecondary)
+            }
+        }
+
+        Spacer(modifier = Modifier.height(10.dp))
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            AssistantPanelTab.entries.forEach { item ->
+                val selected = item == tab
+                val labelText = if (item == AssistantPanelTab.REMINDERS && uiState.missedRemindersCount > 0) {
+                    "${item.label} (${uiState.missedRemindersCount})"
+                } else {
+                    item.label
+                }
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(if (selected) JarvisColors.PureWhite else JarvisColors.SurfaceDark)
+                        .border(1.dp, JarvisColors.Hairline, RoundedCornerShape(8.dp))
+                        .clickable {
+                            tab = item
+                            searchQuery = ""
+                        }
+                        .padding(vertical = 8.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = labelText,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (selected) JarvisColors.Obsidian else JarvisColors.TextSecondary
+                    )
+                }
+            }
+        }
+
+        Spacer(modifier = Modifier.height(8.dp))
+
+        OutlinedTextField(
+            value = searchQuery,
+            onValueChange = { searchQuery = it },
+            label = { Text("Search ${tab.label.lowercase()}") },
+            singleLine = true,
+            colors = fieldColors,
+            modifier = Modifier.fillMaxWidth()
+        )
+
+        HorizontalDivider(color = JarvisColors.Hairline, modifier = Modifier.padding(vertical = 10.dp))
+
+        val queryLower = searchQuery.trim().lowercase()
+
+        when (tab) {
+            AssistantPanelTab.MEMORY -> {
+                val visibleMemories = remember(uiState.memories, queryLower) {
+                    if (queryLower.isEmpty()) uiState.memories
+                    else uiState.memories.filter {
+                        it.category.lowercase().contains(queryLower) ||
+                            it.content.lowercase().contains(queryLower)
+                    }
+                }
+                Text(
+                    text = "Saved memories are persisted locally and filtered by relevance during AI turns. Passwords, API keys, OTPs, and card numbers are never stored here.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = JarvisColors.TextMuted,
+                    modifier = Modifier.padding(bottom = 8.dp)
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    TextButton(onClick = { viewModel.clearAllMemories() }, enabled = uiState.memories.isNotEmpty()) {
+                        Text("Clear All", color = JarvisColors.StatusDanger)
+                    }
+                    OutlinedButton(onClick = {
+                        editingMemory = null
+                        showMemoryDialog = true
+                    }) {
+                        Icon(Icons.Outlined.Add, contentDescription = null, tint = JarvisColors.PureWhite)
+                        Text(" Add Memory", color = JarvisColors.PureWhite)
+                    }
+                }
+                LazyColumn(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    items(visibleMemories, key = { it.id }) { mem ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(JarvisColors.SurfaceDark)
+                                .border(1.dp, JarvisColors.Hairline, RoundedCornerShape(10.dp))
+                                .padding(10.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(mem.category.uppercase(), style = MaterialTheme.typography.labelSmall, color = JarvisColors.AccentIce)
+                                Text(mem.content, style = MaterialTheme.typography.bodyMedium, color = JarvisColors.TextPrimary)
+                            }
+                            IconButton(onClick = {
+                                editingMemory = mem
+                                showMemoryDialog = true
+                            }) {
+                                Icon(Icons.Outlined.Edit, contentDescription = "Edit", tint = JarvisColors.TextSecondary)
+                            }
+                            IconButton(onClick = { viewModel.deleteMemory(mem.id) }) {
+                                Icon(Icons.Outlined.DeleteOutline, contentDescription = "Delete", tint = JarvisColors.StatusDanger)
+                            }
+                        }
+                    }
+                }
+            }
+
+            AssistantPanelTab.NOTES -> {
+                val visibleNotes = remember(uiState.notes, queryLower) {
+                    if (queryLower.isEmpty()) uiState.notes
+                    else uiState.notes.filter {
+                        it.title.lowercase().contains(queryLower) ||
+                            it.body.lowercase().contains(queryLower)
+                    }
+                }
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                    OutlinedButton(onClick = {
+                        editingNote = null
+                        showNoteDialog = true
+                    }) {
+                        Icon(Icons.Outlined.Add, contentDescription = null, tint = JarvisColors.PureWhite)
+                        Text(" New Note", color = JarvisColors.PureWhite)
+                    }
+                }
+                LazyColumn(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    items(visibleNotes, key = { it.id }) { note ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(JarvisColors.SurfaceDark)
+                                .border(1.dp, JarvisColors.Hairline, RoundedCornerShape(10.dp))
+                                .padding(10.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(note.title, style = MaterialTheme.typography.titleMedium, color = JarvisColors.TextPrimary)
+                                Text(note.body, style = MaterialTheme.typography.bodySmall, color = JarvisColors.TextSecondary)
+                            }
+                            IconButton(onClick = {
+                                editingNote = note
+                                showNoteDialog = true
+                            }) {
+                                Icon(Icons.Outlined.Edit, contentDescription = "Edit", tint = JarvisColors.TextSecondary)
+                            }
+                            IconButton(onClick = { viewModel.deleteNote(note.id) }) {
+                                Icon(Icons.Outlined.DeleteOutline, contentDescription = "Delete", tint = JarvisColors.StatusDanger)
+                            }
+                        }
+                    }
+                }
+            }
+
+            AssistantPanelTab.REMINDERS -> {
+                val liveParse = remember(nlpInput) {
+                    if (nlpInput.isBlank()) null else NaturalLanguageReminderParser.parse(nlpInput)
+                }
+
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(JarvisColors.SurfaceDark)
+                        .border(1.dp, JarvisColors.Hairline, RoundedCornerShape(10.dp))
+                        .padding(10.dp)
+                ) {
+                    Text(
+                        text = "Natural-Language Scheduler (${TimeZone.getDefault().id})",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = JarvisColors.AccentIce
+                    )
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        OutlinedTextField(
+                            value = nlpInput,
+                            onValueChange = { nlpInput = it },
+                            label = { Text("e.g. Remind me every Monday at 6 PM") },
+                            singleLine = true,
+                            colors = fieldColors,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Button(
+                            onClick = {
+                                viewModel.scheduleNaturalReminderFromUi(nlpInput)
+                                nlpInput = ""
+                            },
+                            enabled = nlpInput.isNotBlank(),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = JarvisColors.PureWhite,
+                                contentColor = JarvisColors.Obsidian
+                            )
+                        ) {
+                            Text("Set")
+                        }
+                    }
+
+                    when (liveParse) {
+                        is ReminderParseOutcome.Parsed -> {
+                            val s = liveParse.schedule
+                            Text(
+                                text = "Interpreted: ${s.title} • ${s.formattedDateTime} (${s.recurrenceRule.label})",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = if (s.isAmbiguous) JarvisColors.AccentIce else JarvisColors.TextPrimary,
+                                modifier = Modifier.padding(top = 6.dp)
+                            )
+                            if (s.isAmbiguous && !s.ambiguityReason.isNullOrBlank()) {
+                                Text(
+                                    text = "Needs confirmation: ${s.ambiguityReason}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = JarvisColors.StatusDanger
+                                )
+                            }
+                        }
+                        is ReminderParseOutcome.Failed -> {
+                            Text(
+                                text = liveParse.reason,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = JarvisColors.TextMuted,
+                                modifier = Modifier.padding(top = 6.dp)
+                            )
+                        }
+                        null -> Unit
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(8.dp))
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        ReminderFilter.entries.forEach { f ->
+                            val selected = f == reminderFilter
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .background(if (selected) JarvisColors.PureWhite else JarvisColors.SurfaceDark)
+                                    .border(1.dp, JarvisColors.Hairline, RoundedCornerShape(6.dp))
+                                    .clickable { reminderFilter = f }
+                                    .padding(horizontal = 8.dp, vertical = 5.dp)
+                            ) {
+                                Text(
+                                    text = f.label,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (selected) JarvisColors.Obsidian else JarvisColors.TextSecondary
+                                )
+                            }
+                        }
+                    }
+                    OutlinedButton(onClick = {
+                        editingReminder = null
+                        showReminderDialog = true
+                    }) {
+                        Icon(Icons.Outlined.Add, contentDescription = null, tint = JarvisColors.PureWhite)
+                        Text(" Custom", color = JarvisColors.PureWhite)
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(6.dp))
+
+                val visibleReminders = remember(uiState.reminders, queryLower, reminderFilter) {
+                    uiState.reminders.filter { r ->
+                        val matchesQuery = queryLower.isEmpty() ||
+                            r.title.lowercase().contains(queryLower) ||
+                            r.description.lowercase().contains(queryLower) ||
+                            r.statusNote.lowercase().contains(queryLower)
+                        val matchesFilter = when (reminderFilter) {
+                            ReminderFilter.ALL -> true
+                            ReminderFilter.UPCOMING -> !r.completed && !r.cancelled && !r.missed
+                            ReminderFilter.MISSED -> r.missed && !r.completed && !r.cancelled
+                            ReminderFilter.COMPLETED -> r.completed || r.cancelled
+                        }
+                        matchesQuery && matchesFilter
+                    }
+                }
+
+                LazyColumn(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    items(visibleReminders, key = { it.id }) { rem ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(JarvisColors.SurfaceDark)
+                                .border(
+                                    1.dp,
+                                    if (rem.missed && !rem.completed && !rem.cancelled) JarvisColors.StatusDanger else JarvisColors.Hairline,
+                                    RoundedCornerShape(10.dp)
+                                )
+                                .padding(10.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Checkbox(
+                                checked = rem.completed,
+                                onCheckedChange = { viewModel.toggleReminderCompleted(rem.id) }
+                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(rem.title, style = MaterialTheme.typography.titleMedium, color = JarvisColors.TextPrimary)
+                                if (rem.description.isNotBlank()) {
+                                    Text(rem.description, style = MaterialTheme.typography.bodySmall, color = JarvisColors.TextSecondary)
+                                }
+                                Text(
+                                    text = "${NaturalLanguageReminderParser.formatForDisplay(rem.scheduledEpochMs, rem.timezoneId)} • ${rem.recurrenceRule.label}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = JarvisColors.AccentIce
+                                )
+                                Text(
+                                    text = rem.statusNote,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (rem.missed && !rem.completed && !rem.cancelled) JarvisColors.StatusDanger else JarvisColors.TextMuted
+                                )
+                                if (!rem.completed && !rem.cancelled) {
+                                    TextButton(onClick = { viewModel.cancelReminder(rem.id) }) {
+                                        Text("Cancel Alarm", color = JarvisColors.TextSecondary)
+                                    }
+                                }
+                            }
+                            IconButton(onClick = {
+                                editingReminder = rem
+                                showReminderDialog = true
+                            }) {
+                                Icon(Icons.Outlined.Edit, contentDescription = "Edit Reminder", tint = JarvisColors.TextSecondary)
+                            }
+                            IconButton(onClick = { viewModel.deleteReminder(rem.id) }) {
+                                Icon(Icons.Outlined.DeleteOutline, contentDescription = "Delete", tint = JarvisColors.StatusDanger)
+                            }
+                        }
+                    }
+                }
+            }
+
+            AssistantPanelTab.HISTORY -> {
+                val visibleHistory = remember(uiState.executionHistory, queryLower) {
+                    if (queryLower.isEmpty()) uiState.executionHistory
+                    else uiState.executionHistory.filter {
+                        it.agentName.lowercase().contains(queryLower) ||
+                            it.summary.lowercase().contains(queryLower) ||
+                            it.status.lowercase().contains(queryLower) ||
+                            it.resultDetails.lowercase().contains(queryLower)
+                    }
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.End
+                ) {
+                    TextButton(
+                        onClick = { viewModel.clearExecutionHistory() },
+                        enabled = uiState.executionHistory.isNotEmpty()
+                    ) {
+                        Text("Clear History", color = JarvisColors.StatusDanger)
+                    }
+                }
+                LazyColumn(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    items(visibleHistory, key = { it.id }) { item ->
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(JarvisColors.SurfaceDark)
+                                .border(1.dp, JarvisColors.Hairline, RoundedCornerShape(10.dp))
+                                .padding(10.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Text(item.agentName, style = MaterialTheme.typography.titleMedium, color = JarvisColors.TextPrimary)
+                                Text(item.status, style = MaterialTheme.typography.labelSmall, color = JarvisColors.AccentIce)
+                            }
+                            Text(item.summary, style = MaterialTheme.typography.bodySmall, color = JarvisColors.TextSecondary)
+                            if (item.resultDetails.isNotBlank()) {
+                                Text(item.resultDetails, style = MaterialTheme.typography.bodySmall, color = JarvisColors.TextMuted)
+                            }
+                            Text(dateFmt.format(Date(item.timestampMs)), style = MaterialTheme.typography.labelSmall, color = JarvisColors.TextMuted)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if (showMemoryDialog) {
+        val current = editingMemory
+        TwoFieldDialog(
+            title = if (current == null) "Add Memory" else "Edit Memory",
+            firstLabel = "Category (e.g. Preference, Contact)",
+            secondLabel = "Fact to remember",
+            initialFirst = current?.category.orEmpty(),
+            initialSecond = current?.content.orEmpty(),
+            onDismiss = { showMemoryDialog = false },
+            onConfirm = { cat, fact ->
+                viewModel.saveMemory(current?.id, cat, fact)
+                showMemoryDialog = false
+            }
+        )
+    }
+
+    if (showNoteDialog) {
+        val current = editingNote
+        TwoFieldDialog(
+            title = if (current == null) "Create Note" else "Edit Note",
+            firstLabel = "Title",
+            secondLabel = "Note content",
+            initialFirst = current?.title.orEmpty(),
+            initialSecond = current?.body.orEmpty(),
+            onDismiss = { showNoteDialog = false },
+            onConfirm = { title, body ->
+                viewModel.saveNote(current?.id, title, body)
+                showNoteDialog = false
+            }
+        )
+    }
+
+    if (showReminderDialog) {
+        val current = editingReminder
+        ReminderEditorDialog(
+            existing = current,
+            onDismiss = { showReminderDialog = false },
+            onConfirm = { title, desc, scheduleCommandOrMinutes ->
+                val minutes = scheduleCommandOrMinutes.trim().toLongOrNull()
+                if (minutes != null && minutes > 0L) {
+                    val targetMs = System.currentTimeMillis() + minutes * 60_000L
+                    viewModel.saveReminder(
+                        existingId = current?.id,
+                        title = title,
+                        description = desc,
+                        scheduledEpochMs = targetMs,
+                        recurrenceRule = current?.recurrenceRule ?: RecurrenceRule.NONE,
+                        recurrenceDayOfWeek = current?.recurrenceDayOfWeek
+                    )
+                } else if (scheduleCommandOrMinutes.isNotBlank()) {
+                    when (val parsed = NaturalLanguageReminderParser.parse(scheduleCommandOrMinutes, explicitTitleOverride = title)) {
+                        is ReminderParseOutcome.Parsed -> {
+                            val s = parsed.schedule
+                            if (current == null && s.isAmbiguous) {
+                                viewModel.scheduleNaturalReminderFromUi(scheduleCommandOrMinutes, explicitTitle = title)
+                            } else {
+                                viewModel.saveReminder(
+                                    existingId = current?.id,
+                                    title = title.ifBlank { s.title },
+                                    description = desc.ifBlank { s.description },
+                                    scheduledEpochMs = s.scheduledEpochMs,
+                                    recurrenceRule = s.recurrenceRule,
+                                    recurrenceDayOfWeek = s.recurrenceDayOfWeek
+                                )
+                            }
+                        }
+                        is ReminderParseOutcome.Failed -> {
+                            val fallbackMs = current?.scheduledEpochMs ?: (System.currentTimeMillis() + 60 * 60_000L)
+                            viewModel.saveReminder(current?.id, title, desc, fallbackMs)
+                        }
+                    }
+                } else {
+                    val targetMs = current?.scheduledEpochMs ?: (System.currentTimeMillis() + 60 * 60_000L)
+                    viewModel.saveReminder(current?.id, title, desc, targetMs)
+                }
+                showReminderDialog = false
+            }
+        )
+    }
+}
+
+@Composable
+private fun ReminderEditorDialog(
+    existing: ReminderEntry?,
+    onDismiss: () -> Unit,
+    onConfirm: (title: String, desc: String, scheduleInput: String) -> Unit
+) {
+    var title by remember(existing) { mutableStateOf(existing?.title.orEmpty()) }
+    var desc by remember(existing) { mutableStateOf(existing?.description.orEmpty()) }
+    var scheduleInput by remember(existing) { mutableStateOf(if (existing == null) "in 60 minutes" else "") }
+    val fieldColors = OutlinedTextFieldDefaults.colors(
+        focusedContainerColor = JarvisColors.SurfaceDark,
+        unfocusedContainerColor = JarvisColors.SurfaceDark,
+        focusedBorderColor = JarvisColors.AccentSilver,
+        unfocusedBorderColor = JarvisColors.Hairline,
+        focusedTextColor = JarvisColors.TextPrimary,
+        unfocusedTextColor = JarvisColors.TextPrimary
+    )
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = JarvisColors.SurfaceElevated,
+        title = {
+            Text(
+                if (existing == null) "Create Reminder" else "Edit Reminder",
+                color = JarvisColors.TextPrimary
+            )
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(
+                    value = title,
+                    onValueChange = { title = it },
+                    label = { Text("Reminder title") },
+                    singleLine = true,
+                    colors = fieldColors,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                OutlinedTextField(
+                    value = desc,
+                    onValueChange = { desc = it },
+                    label = { Text("Details (optional)") },
+                    minLines = 2,
+                    colors = fieldColors,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                OutlinedTextField(
+                    value = scheduleInput,
+                    onValueChange = { scheduleInput = it },
+                    label = { Text(if (existing == null) "When (e.g. tomorrow at 7 AM or minutes)" else "New time (optional, e.g. in 30 minutes)") },
+                    singleLine = true,
+                    colors = fieldColors,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+        },
+        confirmButton = {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedButton(onClick = onDismiss) { Text("Cancel", color = JarvisColors.TextSecondary) }
+                Button(
+                    onClick = { onConfirm(title, desc, scheduleInput) },
+                    enabled = title.isNotBlank(),
+                    colors = ButtonDefaults.buttonColors(containerColor = JarvisColors.PureWhite, contentColor = JarvisColors.Obsidian)
+                ) {
+                    Text("Save")
+                }
+            }
+        }
+    )
+}
+
+@Composable
+private fun TwoFieldDialog(
+    title: String,
+    firstLabel: String,
+    secondLabel: String,
+    initialFirst: String = "",
+    initialSecond: String = "",
+    onDismiss: () -> Unit,
+    onConfirm: (String, String) -> Unit
+) {
+    var first by remember(initialFirst) { mutableStateOf(initialFirst) }
+    var second by remember(initialSecond) { mutableStateOf(initialSecond) }
+    val fieldColors = OutlinedTextFieldDefaults.colors(
+        focusedContainerColor = JarvisColors.SurfaceDark,
+        unfocusedContainerColor = JarvisColors.SurfaceDark,
+        focusedBorderColor = JarvisColors.AccentSilver,
+        unfocusedBorderColor = JarvisColors.Hairline,
+        focusedTextColor = JarvisColors.TextPrimary,
+        unfocusedTextColor = JarvisColors.TextPrimary
+    )
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = JarvisColors.SurfaceElevated,
+        title = { Text(title, color = JarvisColors.TextPrimary) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(value = first, onValueChange = { first = it }, label = { Text(firstLabel) }, singleLine = true, colors = fieldColors, modifier = Modifier.fillMaxWidth())
+                OutlinedTextField(value = second, onValueChange = { second = it }, label = { Text(secondLabel) }, minLines = 2, colors = fieldColors, modifier = Modifier.fillMaxWidth())
+            }
+        },
+        confirmButton = {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedButton(onClick = onDismiss) { Text("Cancel", color = JarvisColors.TextSecondary) }
+                Button(
+                    onClick = { onConfirm(first, second) },
+                    enabled = first.isNotBlank() || second.isNotBlank(),
+                    colors = ButtonDefaults.buttonColors(containerColor = JarvisColors.PureWhite, contentColor = JarvisColors.Obsidian)
+                ) {
+                    Text("Save")
+                }
+            }
+        }
+    )
+}

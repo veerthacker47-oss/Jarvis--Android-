@@ -1,0 +1,340 @@
+package com.jarvis.assistant.data.local
+
+import android.content.Context
+import com.jarvis.assistant.automation.DeviceSecurityGuard
+import com.jarvis.assistant.domain.model.ChatConversation
+import com.jarvis.assistant.domain.model.ChatMessage
+import com.jarvis.assistant.domain.model.ExecutionHistoryEntry
+import com.jarvis.assistant.domain.model.MemoryEntry
+import com.jarvis.assistant.domain.model.MessageSender
+import com.jarvis.assistant.domain.model.NoteEntry
+import com.jarvis.assistant.domain.model.RecurrenceRule
+import com.jarvis.assistant.domain.model.ReminderEntry
+import com.jarvis.assistant.security.SecretRedactor
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.map
+
+/**
+ * Unified SQLite/Room persistence repository for conversations, messages, memories,
+ * notes, reminders, and agent execution history.
+ *
+ * Enforces strict separation between conversation history and explicit assistant memory,
+ * and refuses saving credentials, API keys, OTPs, PINs, or payment card secrets into memory.
+ */
+class AssistantPersistenceRepository(
+    private val db: JarvisDatabase
+) {
+    constructor(context: Context) : this(JarvisDatabase.getInstance(context))
+
+    private val conversationDao = db.conversationDao()
+    private val memoryDao = db.memoryDao()
+    private val noteDao = db.noteDao()
+    private val reminderDao = db.reminderDao()
+    private val historyDao = db.executionHistoryDao()
+
+    val conversationsFlow: Flow<List<ChatConversation>> = combine(
+        conversationDao.observeConversations(),
+        conversationDao.observeAllMessages()
+    ) { conversations, messages ->
+        val grouped = messages.groupBy { it.conversationId }
+        conversations.map { conv ->
+            val domainMessages = grouped[conv.id].orEmpty()
+                .sortedBy { it.timestampMs }
+                .map { it.toDomain() }
+            conv.toDomain(domainMessages)
+        }
+    }
+
+    val memoriesFlow: Flow<List<MemoryEntry>> = memoryDao.observeAll().map { list ->
+        list.map { it.toDomain() }
+    }
+
+    val notesFlow: Flow<List<NoteEntry>> = noteDao.observeAll().map { list ->
+        list.map { it.toDomain() }
+    }
+
+    val remindersFlow: Flow<List<ReminderEntry>> = reminderDao.observeAll().map { list ->
+        list.map { it.toDomain() }
+    }
+
+    val executionHistoryFlow: Flow<List<ExecutionHistoryEntry>> = historyDao.observeRecent().map { list ->
+        list.map { it.toDomain() }
+    }
+
+    // ---- Conversations & Messages
+
+    suspend fun loadConversations(): List<ChatConversation> {
+        val convs = conversationDao.getAllConversations()
+        val msgs = conversationDao.getAllMessages().groupBy { it.conversationId }
+        return convs.map { conv ->
+            conv.toDomain(msgs[conv.id].orEmpty().sortedBy { it.timestampMs }.map { it.toDomain() })
+        }
+    }
+
+    suspend fun createConversation(conversation: ChatConversation) {
+        conversationDao.upsertConversation(
+            ConversationEntity(
+                id = conversation.id,
+                title = conversation.title,
+                updatedAtMs = conversation.updatedAtMs
+            )
+        )
+        if (conversation.messages.isNotEmpty()) {
+            conversationDao.upsertMessages(
+                conversation.messages.map {
+                    ChatMessageEntity.fromDomain(
+                        conversationId = conversation.id,
+                        msg = it.copy(content = DeviceSecurityGuard.redactSensitiveText(it.content))
+                    )
+                }
+            )
+        }
+    }
+
+    suspend fun appendMessages(
+        conversationId: String,
+        title: String,
+        messages: List<ChatMessage>,
+        updatedAtMs: Long = System.currentTimeMillis()
+    ) {
+        val entities = messages.map {
+            ChatMessageEntity.fromDomain(
+                conversationId = conversationId,
+                msg = it.copy(content = DeviceSecurityGuard.redactSensitiveText(it.content))
+            )
+        }
+        conversationDao.appendMessagesAndUpdateMeta(conversationId, title, updatedAtMs, entities)
+    }
+
+    suspend fun updateMessage(
+        messageId: String,
+        sender: MessageSender,
+        content: String,
+        providerUsed: String?,
+        modelUsed: String?
+    ) {
+        conversationDao.updateMessage(
+            messageId = messageId,
+            sender = sender.name,
+            content = DeviceSecurityGuard.redactSensitiveText(content),
+            providerUsed = providerUsed,
+            modelUsed = modelUsed
+        )
+    }
+
+    suspend fun deleteConversation(conversationId: String) {
+        conversationDao.deleteConversationById(conversationId)
+    }
+
+    suspend fun searchMessages(query: String): List<ChatMessage> {
+        val clean = query.trim()
+        if (clean.isEmpty()) return emptyList()
+        return conversationDao.searchMessages(clean).map { it.toDomain() }
+    }
+
+    // ---- Assistant Memory (Strict secret rejection)
+
+    suspend fun loadMemories(): List<MemoryEntry> = memoryDao.getAll().map { it.toDomain() }
+
+    suspend fun searchMemories(query: String): List<MemoryEntry> {
+        val clean = query.trim()
+        return if (clean.isEmpty()) loadMemories() else memoryDao.search(clean).map { it.toDomain() }
+    }
+
+    suspend fun saveOrUpdateMemory(
+        existingId: String?,
+        category: String,
+        content: String
+    ): Result<MemoryEntry> {
+        val cleanCategory = category.trim().ifEmpty { "Preference" }
+        val cleanContent = content.trim()
+        if (cleanContent.isEmpty()) {
+            return Result.failure(IllegalArgumentException("Memory content cannot be blank."))
+        }
+        val secretReason = detectDisallowedSecretReason(cleanContent)
+        if (secretReason != null) {
+            return Result.failure(
+                SecurityException("Refused to store sensitive credential in assistant memory ($secretReason). Store API keys only in Encrypted Key Vault.")
+            )
+        }
+        val entry = if (existingId != null) {
+            MemoryEntry(
+                id = existingId,
+                category = cleanCategory,
+                content = cleanContent,
+                updatedAtMs = System.currentTimeMillis()
+            )
+        } else {
+            MemoryEntry(
+                category = cleanCategory,
+                content = cleanContent
+            )
+        }
+        memoryDao.upsert(MemoryEntity.fromDomain(entry))
+        return Result.success(entry)
+    }
+
+    suspend fun deleteMemory(id: String) {
+        memoryDao.deleteById(id)
+    }
+
+    suspend fun clearAllMemories() {
+        memoryDao.deleteAll()
+    }
+
+    /**
+     * Retrieves the top relevant saved memories for the current user prompt without mixing
+     * raw conversation transcripts into the memory store.
+     */
+    fun retrieveRelevantMemories(
+        query: String,
+        allMemories: List<MemoryEntry>,
+        limit: Int = 8
+    ): List<MemoryEntry> {
+        if (allMemories.isEmpty()) return emptyList()
+        val tokens = query.lowercase()
+            .split(Regex("[^a-z0-9]+"))
+            .filter { it.length >= 3 && it !in STOP_WORDS }
+            .toSet()
+
+        if (tokens.isEmpty()) {
+            return allMemories.sortedByDescending { it.updatedAtMs }.take(limit)
+        }
+
+        val scored = allMemories.map { mem ->
+            val hay = "${mem.category} ${mem.content}".lowercase()
+            val hits = tokens.count { token -> hay.contains(token) }
+            mem to hits
+        }
+
+        val matched = scored.filter { it.second > 0 }
+            .sortedWith(compareByDescending<Pair<MemoryEntry, Int>> { it.second }.thenByDescending { it.first.updatedAtMs })
+            .map { it.first }
+
+        return if (matched.size >= limit) {
+            matched.take(limit)
+        } else {
+            val matchedIds = matched.mapTo(mutableSetOf()) { it.id }
+            val recentFallback = allMemories
+                .filter { it.id !in matchedIds }
+                .sortedByDescending { it.updatedAtMs }
+                .take(limit - matched.size)
+            matched + recentFallback
+        }
+    }
+
+    // ---- Notes
+
+    suspend fun loadNotes(): List<NoteEntry> = noteDao.getAll().map { it.toDomain() }
+
+    suspend fun searchNotes(query: String): List<NoteEntry> {
+        val clean = query.trim()
+        return if (clean.isEmpty()) loadNotes() else noteDao.search(clean).map { it.toDomain() }
+    }
+
+    suspend fun saveNote(existingId: String?, title: String, body: String): NoteEntry? {
+        val cleanTitle = DeviceSecurityGuard.redactSensitiveText(title.trim())
+        val cleanBody = DeviceSecurityGuard.redactSensitiveText(body.trim())
+        if (cleanTitle.isEmpty() && cleanBody.isEmpty()) return null
+        val entry = if (existingId != null) {
+            NoteEntry(
+                id = existingId,
+                title = cleanTitle.ifEmpty { "Untitled Note" },
+                body = cleanBody,
+                updatedAtMs = System.currentTimeMillis()
+            )
+        } else {
+            NoteEntry(
+                title = cleanTitle.ifEmpty { "Untitled Note" },
+                body = cleanBody
+            )
+        }
+        noteDao.upsert(NoteEntity.fromDomain(entry))
+        return entry
+    }
+
+    suspend fun deleteNote(id: String) {
+        noteDao.deleteById(id)
+    }
+
+    // ---- Reminders
+
+    suspend fun loadReminders(): List<ReminderEntry> = reminderDao.getAll().map { it.toDomain() }
+
+    suspend fun findReminderById(id: String): ReminderEntry? = reminderDao.findById(id)?.toDomain()
+
+    suspend fun getActiveReminders(): List<ReminderEntry> = reminderDao.getActiveReminders().map { it.toDomain() }
+
+    suspend fun getOverdueActiveReminders(nowMs: Long): List<ReminderEntry> =
+        reminderDao.getOverdueActiveReminders(nowMs).map { it.toDomain() }
+
+    suspend fun searchReminders(query: String): List<ReminderEntry> {
+        val clean = query.trim()
+        return if (clean.isEmpty()) loadReminders() else reminderDao.search(clean).map { it.toDomain() }
+    }
+
+    suspend fun upsertReminder(entry: ReminderEntry) {
+        val safe = entry.copy(
+            title = DeviceSecurityGuard.redactSensitiveText(entry.title),
+            description = DeviceSecurityGuard.redactSensitiveText(entry.description),
+            statusNote = DeviceSecurityGuard.redactSensitiveText(entry.statusNote)
+        )
+        reminderDao.upsert(ReminderEntity.fromDomain(safe))
+    }
+
+    suspend fun deleteReminder(id: String) {
+        reminderDao.deleteById(id)
+    }
+
+    // ---- Agent Execution History
+
+    suspend fun loadExecutionHistory(limit: Int = 200): List<ExecutionHistoryEntry> =
+        historyDao.getRecent(limit).map { it.toDomain() }
+
+    suspend fun searchExecutionHistory(query: String): List<ExecutionHistoryEntry> {
+        val clean = query.trim()
+        return if (clean.isEmpty()) loadExecutionHistory() else historyDao.search(clean).map { it.toDomain() }
+    }
+
+    suspend fun recordExecutionHistory(entry: ExecutionHistoryEntry) {
+        val safe = entry.copy(
+            summary = DeviceSecurityGuard.redactSensitiveText(entry.summary),
+            resultDetails = DeviceSecurityGuard.redactSensitiveText(entry.resultDetails)
+        )
+        historyDao.insert(ExecutionHistoryEntity.fromDomain(safe))
+    }
+
+    suspend fun clearExecutionHistory() {
+        historyDao.deleteAll()
+    }
+
+    companion object {
+        private val SECRET_KEYVALUE_PATTERN = Regex(
+            """(?i)\b(password|passcode|passwd|pin|otp|one[\s-]*time[\s-]*password|api[\s_-]*key|secret[\s_-]*key|access[\s_-]*token|private[\s_-]*key|cvv|security[\s-]*code)\b\s*[:=is]+\s*\S+"""
+        )
+        private val INLINE_OTP_PATTERN = Regex(
+            """(?i)\b(otp|verification[\s-]*code|pin|passcode|cvv)\b[^0-9\n]{0,16}\b\d{4,8}\b"""
+        )
+        private val STOP_WORDS = setOf(
+            "the", "and", "for", "with", "that", "this", "what", "when", "where", "how",
+            "can", "you", "your", "are", "was", "were", "have", "has", "about", "from"
+        )
+
+        fun detectDisallowedSecretReason(text: String): String? {
+            if (SecretRedactor.redact(text) != text) {
+                return "API key or bearer token pattern detected"
+            }
+            if (DeviceSecurityGuard.redactSensitiveText(text) != text) {
+                return "OTP, PIN, or payment card number detected"
+            }
+            if (SECRET_KEYVALUE_PATTERN.containsMatchIn(text)) {
+                return "password, PIN, OTP, or API secret phrase detected"
+            }
+            if (INLINE_OTP_PATTERN.containsMatchIn(text)) {
+                return "OTP or verification PIN detected"
+            }
+            return null
+        }
+    }
+}
