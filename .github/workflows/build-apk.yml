@@ -62,13 +62,13 @@ jobs:
         with:
           name: jarvis-test-and-lint-reports
           path: |
-            jarvis-android/app/build/reports/tests/testDebugUnitTest
-            jarvis-android/app/build/reports/lint-results-debug.html
+            app/build/reports/tests/testDebugUnitTest
+            app/build/reports/lint-results-debug.html
           if-no-files-found: warn
 
       - name: Upload Debug APK Artifact
         uses: actions/upload-artifact@v4
         with:
           name: jarvis-debug-apk
-          path: jarvis-android/app/build/outputs/apk/debug/*.apk
+          path: app/build/outputs/apk/debug/*.apk
           if-no-files-found: error
