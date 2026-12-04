@@ -129,7 +129,7 @@ class ReminderSchedulerAndReceiversTest {
         assertNotNull(updatedDaily.lastTriggeredMs)
 
         // Case B: Notifications denied -> skips notification honestly for one-time reminder
-        shadowNotif.cancelAll()
+        notifManager.cancelAll()
         shadowApp.denyPermissions(Manifest.permission.POST_NOTIFICATIONS)
         val oneShot = ReminderEntry(
             id = "rem-once",
