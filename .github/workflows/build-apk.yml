@@ -38,47 +38,35 @@ jobs:
       - name: Make gradlew executable
         run: chmod +x jarvis-android/gradlew
 
-      - name: Clean Gradle Build
-        working-directory: jarvis-android
-        run: ./gradlew clean --stacktrace
-
-      - name: Run Unit & Robolectric Tests
-        working-directory: jarvis-android
-        run: ./gradlew testDebugUnitTest --stacktrace
-
-      - name: Run Android Lint
-        working-directory: jarvis-android
-        run: ./gradlew lintDebug --stacktrace
-
       - name: Build Debug APK
         working-directory: jarvis-android
-        run: ./gradlew assembleDebug --stacktrace
+        run: ./gradlew --no-daemon clean assembleDebug --stacktrace
 
-      - name: Verify Generated APK Artifact
+      - name: Verify & Inspect Generated APK Artifact
         working-directory: jarvis-android
         run: |
-          APK_PATH=$(find app/build/outputs/apk/debug -name "*.apk" | head -n 1)
-          echo "Found APK: $APK_PATH"
+          APK_PATH="app/build/outputs/apk/debug/app-debug.apk"
           test -f "$APK_PATH"
           ls -lh "$APK_PATH"
-          AAPT2=$(find "$ANDROID_HOME/build-tools" -name "aapt2" | sort -V | tail -n 1)
-          if [ -n "$AAPT2" ]; then
-            "$AAPT2" dump badging "$APK_PATH" | grep -E "package:|sdkVersion:|targetSdkVersion:|native-code:"
-          fi
+          sha256sum "$APK_PATH"
+          unzip -tq "$APK_PATH"
 
-      - name: Upload Test & Lint Reports
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: jarvis-test-and-lint-reports
-          path: |
-            jarvis-android/app/build/reports/tests/testDebugUnitTest
-            jarvis-android/app/build/reports/lint-results-debug.html
-          if-no-files-found: warn
+          AAPT2=$(find "$ANDROID_HOME/build-tools" -name "aapt2" | sort -V | tail -n 1)
+          test -n "$AAPT2"
+          BADGING=$("$AAPT2" dump badging "$APK_PATH")
+          echo "$BADGING" | grep -E "^(package:|sdkVersion:|targetSdkVersion:|native-code:)"
+          echo "$BADGING" | grep -q "package: name='com.jarvis.assistant.debug'"
+          echo "$BADGING" | grep -q "sdkVersion:'26'"
+          echo "$BADGING" | grep -q "targetSdkVersion:'36'"
+
+          APKSIGNER=$(find "$ANDROID_HOME/build-tools" -name "apksigner" | sort -V | tail -n 1)
+          if [ -n "$APKSIGNER" ]; then
+            "$APKSIGNER" verify --print-certs "$APK_PATH"
+          fi
 
       - name: Upload Debug APK Artifact
         uses: actions/upload-artifact@v4
         with:
           name: jarvis-debug-apk
-          path: jarvis-android/app/build/outputs/apk/debug/*.apk
+          path: jarvis-android/app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error

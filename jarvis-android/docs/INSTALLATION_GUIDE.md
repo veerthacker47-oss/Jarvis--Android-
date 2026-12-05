@@ -4,53 +4,41 @@ This guide explains how to build and install the **J.A.R.V.I.S.** Android APK us
 
 ---
 
-## Step 1: Prepare Your GitHub Repository on Your Phone
+## Step 1: Ensure Your GitHub Repository Has the Updated Workflow
 
 1. Open your mobile browser (Chrome or Samsung Internet) on your Galaxy A17 and sign in to [GitHub](https://github.com).
-2. Tap **+** -> **New repository**.
-3. Give it a name (for example, `jarvis-android`), keep **Public** (for unlimited free GitHub Actions minutes) or **Private** (within GitHub Free monthly Action minutes), and tap **Create repository**.
-4. Extract `jarvis-android-project.zip` using Samsung **My Files** (tap the ZIP -> **Extract**) so you have the top-level `jarvis-android` folder contents (`app/`, `gradle/`, `.github/`, `gradlew`, `build.gradle.kts`, `settings.gradle.kts`, `LICENSE`, `NOTICE.md`, `README.md`, `docs/`).
-   - **Important**: Make sure `.github/workflows/build-apk.yml` and `gradlew` are at the root of the uploaded repository! (Samsung My Files sometimes hides dot-folders unless you enable **Show hidden files** in My Files settings — enable **Show hidden files** before uploading, or upload via a mobile Git app / GitHub Mobile / GitHub web file uploader.)
-
-### Alternative Tip if Your Mobile Browser Skips Hidden `.github` Folder
-1. Inside your GitHub repository page, tap **Add file** -> **Create new file**.
-2. Type `.github/workflows/build-apk.yml` in the filename box (GitHub creates nested folders automatically).
-3. Copy and paste the contents of `.github/workflows/build-apk.yml` from the extracted folder and commit directly to `main`.
-4. Upload the remaining files/folders (`app/`, `gradle/`, `gradlew`, `gradlew.bat`, `gradle.properties`, `build.gradle.kts`, `settings.gradle.kts`, `LICENSE`, `NOTICE.md`, `README.md`, `docs/`).
+2. If you are creating a fresh repository from `jarvis-android-project.zip`, extract it using Samsung **My Files** and upload the contents (`app/`, `gradle/`, `.github/`, `gradlew`, `build.gradle.kts`, `settings.gradle.kts`, `LICENSE`, `NOTICE.md`, `README.md`, `docs/`) so `.github/workflows/build-apk.yml` and `gradlew` sit at the repository root.
+   - If you are syncing from this Google AI Studio workspace, make sure `.github/workflows/build-apk.yml` matches the updated workspace workflow before triggering Actions.
 
 ---
 
-## Step 2: Run the GitHub Actions APK Build
+## Step 2: Run the Direct APK Build on GitHub Actions
 
 1. Open your repository on GitHub and tap the **Actions** tab.
-2. If GitHub asks to enable workflows, tap **I understand my workflows, go ahead and enable them**.
-3. Select **Build J.A.R.V.I.S. Android APK**.
-4. Tap **Run workflow** -> select branch `main` -> tap **Run workflow** (or wait for the automatic build triggered by your push).
-5. The cloud Ubuntu runner (`ubuntu-latest`, JDK 21, Android SDK, Gradle `8.11.1`) automatically executes:
-   - `./gradlew clean --stacktrace`
-   - `./gradlew testDebugUnitTest --stacktrace` (runs all 11 unit & Robolectric suites / 34 tests)
-   - `./gradlew lintDebug --stacktrace`
-   - `./gradlew assembleDebug --stacktrace`
-   - `aapt2 dump badging` verification on the generated `.apk`
-6. Wait ~3–5 minutes for the green checkmark.
+2. Select **Build J.A.R.V.I.S. Android APK**.
+3. Tap **Run workflow** → choose your branch (e.g., `main`) → tap **Run workflow** (or push an approved update).
+4. The GitHub Actions runner (`ubuntu-latest`, Temurin JDK 21, Android SDK 36, Gradle `8.11.1`) executes direct APK assembly without running tests or lint:
+   - `./gradlew --no-daemon clean assembleDebug --stacktrace`
+   - Verifies `app/build/outputs/apk/debug/app-debug.apk` exists
+   - Inspects package name (`com.jarvis.assistant.debug`), version (`1.0.0-debug`), `minSdk` (`26`), `targetSdk` (`36`), `arm64-v8a`, ZIP integrity (`unzip -tq`), and APK signature (`apksigner verify`) via `aapt2`
+   - Uploads `jarvis-debug-apk` (`app-debug.apk`)
+5. Wait for the green checkmark on the `build-apk` job.
 
 ---
 
-## Step 3: Download & Install the APK on Samsung Galaxy A17 (`SM-A176B`, Android 16)
+## Step 3: Download & Install `app-debug.apk` on Samsung Galaxy A17 (`SM-A176B`, Android 16)
 
-1. Tap the completed workflow run -> scroll down to **Artifacts**.
-2. Download two artifacts:
-   - **`jarvis-debug-apk`** (contains `app-debug.apk` built for `arm64-v8a`)
-   - **`jarvis-test-and-lint-reports`** (HTML JUnit & Android Lint reports for verification)
-3. Open Samsung **My Files** -> **Downloads** -> tap the downloaded `jarvis-debug-apk.zip` -> **Extract**.
-4. Tap `app-debug.apk`.
-5. If prompted *"For your security, your phone currently isn't allowed to install unknown apps from this source"*:
-   - Tap **Settings** -> toggle **Allow from this source** for **My Files** (or your browser) -> go back -> tap **Install**.
-6. If Google Play Protect shows a standard sideload check ("Scan app" or "Unrecognized developer"), allow scanning or proceed with install for your personal debug build.
+1. Open the completed workflow run on GitHub → scroll down to **Artifacts**.
+2. Tap **`jarvis-debug-apk`** to download `jarvis-debug-apk.zip`.
+3. Open Samsung **My Files** → **Downloads** → tap `jarvis-debug-apk.zip` → **Extract**.
+4. Tap **`app-debug.apk`**.
+5. If Android prompts *"For your security, your phone currently isn't allowed to install unknown apps from this source"*:
+   - Tap **Settings** → turn on **Allow from this source** for **My Files** (or your browser) → navigate back → tap **Install**.
+6. If Google Play Protect prompts to scan the personal debug APK, allow the scan or proceed with installation.
 7. Tap **Open** to launch J.A.R.V.I.S. directly to the First-Launch API Setup screen.
 
 ---
 
 ## Updating J.A.R.V.I.S. Later
-- Whenever you push updates on GitHub, Actions builds a fresh `jarvis-debug-apk` automatically.
-- Installing a new `app-debug.apk` over your existing install preserves your **Room SQLite database** (conversations, memories, notes, reminders, execution history) and **Encrypted Key Vault**, and triggers `MY_PACKAGE_REPLACED` so `BootReceiver` automatically re-registers scheduled alarms.
+- Trigger **Run workflow** (`workflow_dispatch`) or push approved changes to rebuild `jarvis-debug-apk`.
+- Installing a newer `app-debug.apk` over your existing install preserves your **Room SQLite database** (conversations, memories, notes, reminders, execution history) and **Android Keystore Encrypted Key Vault**, and triggers `MY_PACKAGE_REPLACED` so `BootReceiver` automatically re-schedules saved reminders.
