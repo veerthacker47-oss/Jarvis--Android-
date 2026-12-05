@@ -44,23 +44,53 @@ jobs:
       - name: Verify & Inspect Generated APK Artifact
         run: |
           APK_PATH="app/build/outputs/apk/debug/app-debug.apk"
-          test -f "$APK_PATH"
+          if [ ! -f "$APK_PATH" ]; then
+            echo "::error::Expected APK not found at $APK_PATH"
+            exit 1
+          fi
           ls -lh "$APK_PATH"
           sha256sum "$APK_PATH"
+
+          echo "=== Step 1: ZIP Archive Integrity ==="
           unzip -tq "$APK_PATH"
 
-          AAPT2=$(find "$ANDROID_HOME/build-tools" -name "aapt2" | sort -V | tail -n 1)
-          test -n "$AAPT2"
-          BADGING=$("$AAPT2" dump badging "$APK_PATH")
-          echo "$BADGING" | grep -E "^(package:|sdkVersion:|targetSdkVersion:|native-code:)"
-          echo "$BADGING" | grep -q "package: name='com.jarvis.assistant.debug'"
-          echo "$BADGING" | grep -q "sdkVersion:'26'"
-          echo "$BADGING" | grep -q "targetSdkVersion:'36'"
-
-          APKSIGNER=$(find "$ANDROID_HOME/build-tools" -name "apksigner" | sort -V | tail -n 1)
-          if [ -n "$APKSIGNER" ]; then
-            "$APKSIGNER" verify --print-certs "$APK_PATH"
+          AAPT2=$(find "$ANDROID_HOME/build-tools" -maxdepth 2 \( -type f -o -type l \) -name "aapt2" | sort -V | tail -n 1)
+          if [ -z "$AAPT2" ]; then
+            echo "::error::aapt2 binary not found under $ANDROID_HOME/build-tools"
+            exit 1
           fi
+          echo "Using aapt2: $AAPT2"
+
+          BADGING=$("$AAPT2" dump badging "$APK_PATH")
+          echo "=== Step 2: aapt2 Badging Summary ==="
+          echo "$BADGING" | grep -E "^(package:|sdkVersion:|targetSdkVersion:|native-code:)" || true
+
+          check_badging() {
+            local label="$1"
+            local pattern="$2"
+            if ! printf '%s\n' "$BADGING" | grep -Eq "$pattern"; then
+              echo "::error::APK verification failed on $label (expected regex: $pattern)"
+              exit 1
+            fi
+            echo "PASS: $label"
+          }
+
+          # Matches app/build.gradle.kts defaultConfig + buildTypes.debug
+          check_badging "debug package name (com.jarvis.assistant.debug)" "package: name='com\.jarvis\.assistant\.debug'"
+          check_badging "versionCode (1)" "versionCode='1'"
+          check_badging "debug versionName (1.0.0-debug)" "versionName='1\.0\.0-debug'"
+          check_badging "minSdk (26)" "^sdkVersion:[[:space:]]*'26'"
+          check_badging "targetSdk (36)" "^targetSdkVersion:[[:space:]]*'36'"
+          check_badging "native ABI (arm64-v8a)" "^native-code:.*'arm64-v8a'"
+
+          echo "=== Step 3: APK Signature Verification ==="
+          APKSIGNER=$(find "$ANDROID_HOME/build-tools" -maxdepth 2 \( -type f -o -type l \) -name "apksigner" | sort -V | tail -n 1)
+          if [ -z "$APKSIGNER" ]; then
+            echo "::error::apksigner binary not found under $ANDROID_HOME/build-tools"
+            exit 1
+          fi
+          echo "Using apksigner: $APKSIGNER"
+          "$APKSIGNER" verify --verbose --print-certs "$APK_PATH"
 
       - name: Upload Debug APK Artifact
         uses: actions/upload-artifact@v4
