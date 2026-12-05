@@ -65,7 +65,9 @@ jobs:
 
           BADGING=$("$AAPT2" dump badging "$APK_PATH")
           echo "=== Step 2: aapt2 Badging Summary ==="
-          echo "$BADGING" | grep -E "^(package:|sdkVersion:|targetSdkVersion:|native-code:)" || true
+          echo "$BADGING" | grep -E "^(package:|sdkVersion:|minSdkVersion:|targetSdkVersion:|compileSdkVersion:|native-code:)" || true
+          echo "=== Step 2b: Compiled Manifest <uses-sdk> ==="
+          "$AAPT2" dump xmltree "$APK_PATH" --file AndroidManifest.xml | grep -A 4 "E: uses-sdk" || true
 
           check_badging() {
             local label="$1"
@@ -81,7 +83,15 @@ jobs:
           check_badging "debug package name (com.jarvis.assistant.debug)" "package: name='com\.jarvis\.assistant\.debug'"
           check_badging "versionCode (1)" "versionCode='1'"
           check_badging "debug versionName (1.0.0-debug)" "versionName='1\.0\.0-debug'"
-          check_badging "minSdk (26)" "^sdkVersion:[[:space:]]*'26'"
+          if printf '%s\n' "$BADGING" | grep -Eq "^(sdkVersion|minSdkVersion):[[:space:]]*'26'"; then
+            echo "PASS: minSdk (26) via aapt2 dump badging"
+          elif "$AAPT2" dump xmltree "$APK_PATH" --file AndroidManifest.xml | grep -Eiq "android:minSdkVersion(\(0x0101020c\))?=[[:space:]]*(\(type 0x10\))?0x1a([[:space:]]|$)|android:minSdkVersion.*=\"?26\"?([[:space:]]|$)"; then
+            echo "PASS: minSdk (26 / 0x1a) via aapt2 dump xmltree AndroidManifest.xml"
+          else
+            echo "::error::APK verification failed on minSdk (26): neither badging nor compiled AndroidManifest.xml reports minSdkVersion 26"
+            printf '%s\n' "$BADGING" | head -n 20
+            exit 1
+          fi
           check_badging "targetSdk (36)" "^targetSdkVersion:[[:space:]]*'36'"
           check_badging "native ABI (arm64-v8a)" "^native-code:.*'arm64-v8a'"
 
