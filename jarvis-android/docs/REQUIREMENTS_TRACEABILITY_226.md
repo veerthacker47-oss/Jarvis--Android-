@@ -3,14 +3,18 @@
 Authoritative specification: `JARVIS_226_Feature_Requirements__1__fb672b15.pdf` (226 numbered requirements across 14 categories).
 Upstream reference inspected: `https://github.com/Santoshkurmi/antigem` (cloned and verified at commit HEAD on `standalone`).
 
-Allowed statuses: `Implemented` | `Partially Implemented` | `Not Implemented` | `Blocked` | `Tested`
+Allowed Target App classifications: `Implemented` | `Partially Implemented` | `Not Implemented` | `Not Verified`
 
-> Note: "AntiGem Status" reflects what was genuinely verified in `Santoshkurmi/antigem` source code. "Target App Status" reflects the clean-room standalone J.A.R.V.I.S. Android application (`jarvis-android/`) at **Phase 8 (Final CI Verification, Security Audit, Packaging & User Guides)**. No feature is marked `Tested` unless actually executed — Gradle compilation, unit tests (`testDebugUnitTest`), lint (`lintDebug`), APK build (`assembleDebug`), and physical Galaxy A17 tests remain pending cloud CI & device execution due to container JDK/SDK absence.
+> **Phase 8 Verification Note**: "AntiGem Status" reflects `Santoshkurmi/antigem`. "Target App Status" classifies the clean-room J.A.R.V.I.S. Android app (`jarvis-android/`) strictly against actual observed evidence:
+> - **Implemented (`206`)**: Source code, XML, Gradle configuration, and static checks are complete and verified in workspace (`#2`–`#201`, `#204`–`#206`, `#224`–`#226`). *(Hardware behaviors still require device verification per `GALAXY_A17_TESTING_CHECKLIST.md`.)*
+> - **Partially Implemented (`14`)**: Static checks, automated unit/Robolectric tests, or CI workflow exist, while live Gradle execution awaits JDK/Android SDK (`#202`, `#203`, `#208`, `#210`–`#212`, `#214`–`#220`, `#222`).
+> - **Not Verified (`6`)**: Live Kotlin compilation (`#207`), APK generation (`#1`), APK badging verification (`#223`), and manual/device E2E verification (`#209`, `#213`, `#221`) could not run locally because this container has no JDK, Gradle runtime, or Android SDK (`NO_ANDROID_TOOLCHAIN`).
+> - **Not Implemented (`0`)**: All 226 feature modules, tests, workflows, and QA checklists exist in `jarvis-android/` and `docs/`.
 
 ## 1. Platform and Development (1–17)
 | # | Requirement (Authoritative PDF) | AntiGem Status | Target App Status | Target Module / Implementation Plan |
 |---|---|---|---|---|
-| 1 | Android installable APK. | Implemented | Partially Implemented | `jarvis-android/:app` configured; APK compiled in GitHub Actions |
+| 1 | Android installable APK. | Implemented | Not Verified | `jarvis-android/:app` configured; APK not built here (`NO_ANDROID_TOOLCHAIN`) — runs in GitHub Actions |
 | 2 | Designed for the Samsung Galaxy A17. | Partially Implemented | Implemented | `arm64-v8a` ABI filter, Android 16 edge-to-edge layout |
 | 3 | Compatible with Android 16. | Blocked (`targetSdk = 28` in `app/build.gradle.kts` for Termux `exec()`) | Implemented | `compileSdk = 36`, `targetSdk = 36`, `minSdk = 26` in `app/build.gradle.kts` |
 | 4 | Written in Kotlin. | Implemented | Implemented | Pure Kotlin (`jarvis-android/app/src/main/java/com/jarvis/assistant`) |
@@ -261,30 +265,30 @@ Allowed statuses: `Implemented` | `Partially Implemented` | `Not Implemented` | 
 ## 14. Testing and Quality Assurance (200–226)
 | # | Requirement (Authoritative PDF) | AntiGem Status | Target App Status | Target Module / Implementation Plan |
 |---|---|---|---|---|
-| 200 | Verifies the complete source tree. | Not Implemented | Implemented (Phase 8 static audit) | Python AST/XML/resource verification across `jarvis-android/` (60 main, 11 test, 9 XML, 0 unresolved imports) |
-| 201 | Checks for missing files. | Not Implemented | Implemented (Phase 8 static audit) | Verified all 8 manifest components, Gradle wrapper (`+x`), Room schemas v2, ProGuard rules, LICENSE/NOTICE, workflows |
-| 202 | Checks package names and the Android manifest. | Not Implemented | Partially Implemented | Static XML & 8 component declarations verified; live `lintDebug` runs in GitHub Actions |
-| 203 | Checks Gradle configuration. | Implemented | Partially Implemented | Gradle 8.11.1, AGP 8.7.3, Kotlin 2.1.0, KSP 2.1.0-1.0.29, `suppressUnsupportedCompileSdk=36` verified; live Gradle runs in CI |
+| 200 | Verifies the complete source tree. | Not Implemented | Implemented | Python static AST/XML/resource verification across `jarvis-android/` (60 main, 11 test, 9 XML, 0 unresolved imports) |
+| 201 | Checks for missing files. | Not Implemented | Implemented | Verified all 8 manifest components, Gradle wrapper (`+x`), ProGuard rules, LICENSE/NOTICE, workflows |
+| 202 | Checks package names and the Android manifest. | Not Implemented | Partially Implemented | Static XML & 8 component declarations verified; live `lintDebug` Not Verified (`NO_ANDROID_TOOLCHAIN`) |
+| 203 | Checks Gradle configuration. | Implemented | Partially Implemented | Gradle 8.11.1, AGP 8.7.3, Kotlin 2.1.0, KSP 2.1.0-1.0.29, `suppressUnsupportedCompileSdk=36` verified statically; live Gradle Not Verified |
 | 204 | Checks for a Gradle wrapper or a reproducible build setup. | Implemented | Implemented | Official Apache-2.0 Gradle 8.11.1 wrapper (`+x` `gradlew` & `gradle-wrapper.jar`) included |
 | 205 | Checks that the Compose theme and referenced theme resources exist. | Not Implemented | Implemented | `Theme.Jarvis`, `strings.xml`, mipmap/xml resources verified present |
 | 206 | Checks project dependencies. | Implemented | Implemented | `libs.versions.toml` dependency versions & MIT/Apache/EPL license compatibility verified |
-| 207 | Runs Kotlin compilation. | Implemented | Not Implemented | Pending CI (`./gradlew clean testDebugUnitTest lintDebug assembleDebug`) — JDK/Android SDK not in container |
-| 208 | Checks manifest permissions and declarations. | Not Implemented | Partially Implemented | Static manifest & `allowBackup="false"` security audit passed; `lintDebug` runs in CI |
-| 209 | Tests first-launch onboarding. | Not Implemented | Not Implemented | Covered in `GALAXY_A17_TESTING_CHECKLIST.md` (manual/device verification pending) |
-| 210 | Tests API configuration. | Not Implemented | Partially Implemented | 3 `@Test` cases written (`SecretRedactorAndVaultTest`), awaiting CI Gradle run |
-| 211 | Tests provider switching. | Not Implemented | Partially Implemented | 3 `@Test` cases written (`ProviderRouterFallbackTest`), awaiting CI Gradle run |
-| 212 | Tests provider fallback behaviour. | Not Implemented | Partially Implemented | MockWebServer fallback & cooldown tests written (`ProviderRouterFallbackTest`), awaiting CI Gradle run |
-| 213 | Tests chatbot conversations. | Not Implemented | Not Implemented | Covered in `GALAXY_A17_TESTING_CHECKLIST.md` (manual/device verification pending) |
-| 214 | Tests voice operation. | Not Implemented | Partially Implemented | 3 VAD `@Test` cases written (`VoiceActivityDetectorTest`), Galaxy A17 mic/TTS test pending |
-| 215 | Tests voice interruption and barge-in. | Not Implemented | Partially Implemented | Barge-in VAD threshold tests written (`VoiceActivityDetectorTest`), Galaxy A17 audio test pending |
-| 216 | Tests agent creation and management. | Not Implemented | Partially Implemented | 4 `@Test` cases written (`AgentRegistryAndSandboxTest`), awaiting CI Gradle run |
-| 217 | Tests agent activity updates. | Not Implemented | Partially Implemented | 3 `@Test` cases incl. SSRF redirect bypass written (`WebResearchAndOrchestratorTest`), awaiting CI Gradle run |
-| 218 | Tests reminders. | Not Implemented | Partially Implemented | 8 `@Test` cases written (`NaturalLanguageReminderParserTest`, `ReminderSchedulerAndReceiversTest`), awaiting CI Gradle run |
-| 219 | Tests background services. | Not Implemented | Partially Implemented | Robolectric `AlarmManager`, `ReminderReceiver`, `BootReceiver`, & `WorkManager` tests written; FGS hardware test pending |
-| 220 | Tests permission requests, denial, and revocation. | Not Implemented | Partially Implemented | 6 `@Test` cases written (`PermissionsAndScreenUnderstandingTest`, `DeviceAutomationBridgeTest`), Galaxy A17 verification pending |
-| 221 | Tests on the target device/environment where possible. | Not Implemented | Not Implemented | Step-by-step Galaxy A17 (`SM-A176B`, Android 16) checklist in `GALAXY_A17_TESTING_CHECKLIST.md`; awaits user device install |
-| 222 | Builds the APK through GitHub Actions. | Implemented | Partially Implemented | Workflow `build-apk.yml` (repo root & `jarvis-android/`) configured; awaits GitHub Actions trigger |
-| 223 | Verifies the generated APK artifact. | Not Implemented | Partially Implemented | `aapt2 dump badging` & artifact upload configured in `build-apk.yml`; awaits GitHub Actions run |
-| 224 | Reports tests that passed. | Not Implemented | Implemented | Reported honestly in `FINAL_QA_REPORT.md` (distinguishing written vs executed) |
-| 225 | Reports tests that failed. | Not Implemented | Implemented | Reported honestly in `FINAL_QA_REPORT.md` (0 executed in container; static audit 0 errors) |
-| 226 | Clearly reports incomplete or unimplemented features. | Not Implemented | Implemented | Explicit unexecuted CI & physical Galaxy A17 scope documented in `FINAL_QA_REPORT.md` & checklist |
+| 207 | Runs Kotlin compilation. | Implemented | Not Verified | Blocked locally (`NO_ANDROID_TOOLCHAIN`); `SecretRedactor.kt` nullability & Robolectric `ReminderSchedulerAndReceiversTest.kt` fixes verified statically |
+| 208 | Checks manifest permissions and declarations. | Not Implemented | Partially Implemented | Static manifest & `allowBackup="false"` security audit passed; `lintDebug` Not Verified locally |
+| 209 | Tests first-launch onboarding. | Not Implemented | Not Verified | Covered in `GALAXY_A17_TESTING_CHECKLIST.md` (manual/device verification pending) |
+| 210 | Tests API configuration. | Not Implemented | Partially Implemented | 3 `@Test` cases written (`SecretRedactorAndVaultTest`, incl. null/empty redaction); live run Not Verified |
+| 211 | Tests provider switching. | Not Implemented | Partially Implemented | 3 `@Test` cases written (`ProviderRouterFallbackTest`); live run Not Verified |
+| 212 | Tests provider fallback behaviour. | Not Implemented | Partially Implemented | MockWebServer fallback & cooldown tests written (`ProviderRouterFallbackTest`); live run Not Verified |
+| 213 | Tests chatbot conversations. | Not Implemented | Not Verified | Covered in `GALAXY_A17_TESTING_CHECKLIST.md` (manual/device verification pending) |
+| 214 | Tests voice operation. | Not Implemented | Partially Implemented | 3 VAD `@Test` cases written (`VoiceActivityDetectorTest`); CI & Galaxy A17 mic/TTS run Not Verified |
+| 215 | Tests voice interruption and barge-in. | Not Implemented | Partially Implemented | Barge-in VAD threshold tests written (`VoiceActivityDetectorTest`); CI & Galaxy A17 audio run Not Verified |
+| 216 | Tests agent creation and management. | Not Implemented | Partially Implemented | 4 `@Test` cases written (`AgentRegistryAndSandboxTest`); live run Not Verified |
+| 217 | Tests agent activity updates. | Not Implemented | Partially Implemented | 3 `@Test` cases incl. SSRF redirect bypass written (`WebResearchAndOrchestratorTest`); live run Not Verified |
+| 218 | Tests reminders. | Not Implemented | Partially Implemented | 8 `@Test` cases written (`NaturalLanguageReminderParserTest`, `ReminderSchedulerAndReceiversTest` w/ public `notifManager.cancelAll()`); live run Not Verified |
+| 219 | Tests background services. | Not Implemented | Partially Implemented | Robolectric `AlarmManager`, `ReminderReceiver`, `BootReceiver`, & `WorkManager` tests written; live run & FGS hardware test Not Verified |
+| 220 | Tests permission requests, denial, and revocation. | Not Implemented | Partially Implemented | 6 `@Test` cases written (`PermissionsAndScreenUnderstandingTest`, `DeviceAutomationBridgeTest`); live run & Galaxy A17 check Not Verified |
+| 221 | Tests on the target device/environment where possible. | Not Implemented | Not Verified | Step-by-step Galaxy A17 (`SM-A176B`, Android 16) checklist in `GALAXY_A17_TESTING_CHECKLIST.md`; awaits user device install |
+| 222 | Builds the APK through GitHub Actions. | Implemented | Partially Implemented | Workflow `build-apk.yml` (repo root & `jarvis-android/`) configured (`setup-java@v5` JDK 21, `setup-android@v4`); CI execution Not Verified here |
+| 223 | Verifies the generated APK artifact. | Not Implemented | Not Verified | `aapt2 dump badging` & artifact upload configured in `build-apk.yml`; 0 APKs present locally (`NO_ANDROID_TOOLCHAIN`) |
+| 224 | Reports tests that passed. | Not Implemented | Implemented | Reported honestly in `FINAL_QA_REPORT.md` (distinguishing static checks vs 0 executed unit tests locally) |
+| 225 | Reports tests that failed. | Not Implemented | Implemented | Reported honestly in `FINAL_QA_REPORT.md` (environment blocker documented cleanly; static audit 0 errors) |
+| 226 | Clearly reports incomplete or unimplemented features. | Not Implemented | Implemented | Explicit unexecuted Gradle/CI/APK & physical Galaxy A17 scope documented in `FINAL_QA_REPORT.md` & checklist |
