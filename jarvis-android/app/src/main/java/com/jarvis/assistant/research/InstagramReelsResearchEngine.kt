@@ -122,8 +122,9 @@ class InstagramReelsResearchEngine(
                 blocked = true
                 break
             }
-            DeviceSecurityGuard.containsRestrictedAuthOrChallenge(snapBeforeExpand.toCompactSummary())?.let { reason ->
-                limitations.add("Instagram requested authentication or challenge ($reason); refusing to bypass.")
+            val authReason = DeviceSecurityGuard.containsRestrictedAuthOrChallenge(snapBeforeExpand.toCompactSummary())
+            if (authReason != null) {
+                limitations.add("Instagram requested authentication or challenge ($authReason); refusing to bypass.")
                 blocked = true
                 break
             }
