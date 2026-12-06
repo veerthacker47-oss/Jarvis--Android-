@@ -24,6 +24,7 @@ import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -31,7 +32,9 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.Send
+import androidx.compose.material.icons.outlined.Assessment
 import androidx.compose.material.icons.outlined.BookmarkBorder
+import androidx.compose.material.icons.outlined.EventNote
 import androidx.compose.material.icons.outlined.Forum
 import androidx.compose.material.icons.outlined.Hub
 import androidx.compose.material.icons.outlined.Mic
@@ -76,10 +79,10 @@ fun JarvisHomeScreen(
     onVoicePress: () -> Unit,
     onInterruptTurn: () -> Unit,
     onDismissNotice: () -> Unit,
+    listState: LazyListState = rememberLazyListState(),
     modifier: Modifier = Modifier
 ) {
     val activeMessages = uiState.activeConversation?.messages.orEmpty()
-    val listState = rememberLazyListState()
 
     LaunchedEffect(activeMessages.size) {
         if (activeMessages.isNotEmpty()) {
@@ -88,7 +91,7 @@ fun JarvisHomeScreen(
     }
 
     val faceHeight by animateDpAsState(
-        targetValue = if (uiState.agentDashboardExpanded) 136.dp else 210.dp,
+        targetValue = if (uiState.agentDashboardExpanded) 136.dp else 200.dp,
         animationSpec = tween(durationMillis = 280),
         label = "faceHeight"
     )
@@ -105,7 +108,10 @@ fun JarvisHomeScreen(
         // Top HUD Header
         TopHudBar(
             workingRunsCount = uiState.workingRunsCount,
+            scheduledActiveCount = uiState.activeScheduledTasksCount,
+            unreadReportsCount = uiState.unreadTaskCompletionsCount,
             hasProvider = uiState.hasConfiguredProvider,
+            isOnline = uiState.isOnline,
             handsFreeEnabled = uiState.voiceSettings.handsFreeEnabled,
             dashboardExpanded = uiState.agentDashboardExpanded,
             onToggleDashboard = onToggleAgentDashboard,
@@ -182,6 +188,51 @@ fun JarvisHomeScreen(
             )
         }
 
+        // Autonomous Schedule & Return Report quick bar (when tasks exist)
+        if (uiState.scheduledTasks.isNotEmpty()) {
+            val report = uiState.returnReport
+            val doneCount = report?.completedTasks?.size ?: 0
+            val activeCount = uiState.activeScheduledTasksCount
+            val unread = uiState.unreadTaskCompletionsCount
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(vertical = 4.dp)
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(JarvisColors.SurfaceDark)
+                    .border(
+                        width = 1.dp,
+                        color = if (unread > 0) JarvisColors.StatusPositive else JarvisColors.Hairline,
+                        shape = RoundedCornerShape(8.dp)
+                    )
+                    .clickable {
+                        onOpenModal(if (unread > 0) ActiveModal.TASK_REPORTS else ActiveModal.TASK_PLANNER)
+                    }
+                    .padding(horizontal = 10.dp, vertical = 7.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Text(
+                    text = if (unread > 0) {
+                        "$unread completed task(s) ready to review • $activeCount active/pending (IST)"
+                    } else {
+                        "Schedule (IST): $activeCount active/pending • $doneCount completed"
+                    },
+                    style = MaterialTheme.typography.labelSmall,
+                    color = if (unread > 0) JarvisColors.StatusPositive else JarvisColors.AccentIce,
+                    modifier = Modifier.weight(1f),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+                Text(
+                    text = if (unread > 0) "OPEN REPORT" else "PLANNER",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = JarvisColors.PureWhite
+                )
+            }
+        }
+
         // Honest status notice banner (if triggered)
         uiState.statusNotice?.let { notice ->
             Row(
@@ -242,7 +293,10 @@ fun JarvisHomeScreen(
 @Composable
 private fun TopHudBar(
     workingRunsCount: Int,
+    scheduledActiveCount: Int,
+    unreadReportsCount: Int,
     hasProvider: Boolean,
+    isOnline: Boolean,
     handsFreeEnabled: Boolean,
     dashboardExpanded: Boolean,
     onToggleDashboard: () -> Unit,
@@ -254,8 +308,8 @@ private fun TopHudBar(
             .padding(top = 8.dp, bottom = 4.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        ParticleFaceGlyph(size = 22.dp, tint = JarvisColors.PureWhite)
-        Spacer(modifier = Modifier.width(8.dp))
+        ParticleFaceGlyph(size = 20.dp, tint = JarvisColors.PureWhite)
+        Spacer(modifier = Modifier.width(6.dp))
         Column(modifier = Modifier.weight(1f)) {
             Text(
                 text = "J.A.R.V.I.S.",
@@ -264,13 +318,20 @@ private fun TopHudBar(
             )
             val statusSubtitle = when {
                 !hasProvider -> "API Setup Needed"
-                handsFreeEnabled -> "Online • Hands-Free"
-                else -> "AI Online"
+                !isOnline -> "Offline (Queued) • IST"
+                handsFreeEnabled -> "Online • IST • Hands-Free"
+                else -> "AI Online • IST"
             }
             Text(
                 text = statusSubtitle,
                 style = MaterialTheme.typography.labelSmall,
-                color = if (hasProvider) JarvisColors.StatusPositive else JarvisColors.StatusWarning
+                color = when {
+                    !hasProvider -> JarvisColors.StatusWarning
+                    !isOnline -> JarvisColors.StatusWarning
+                    else -> JarvisColors.StatusPositive
+                },
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
             )
         }
 
@@ -287,26 +348,42 @@ private fun TopHudBar(
                     shape = RoundedCornerShape(8.dp)
                 )
                 .clickable(onClick = onToggleDashboard)
-                .padding(horizontal = 10.dp, vertical = 6.dp)
+                .padding(horizontal = 8.dp, vertical = 5.dp)
         ) {
             Text(
-                text = if (workingRunsCount > 0) "AGENTS $workingRunsCount" else "AGENTS",
+                text = if (workingRunsCount > 0) "AGT $workingRunsCount" else "AGENTS",
                 style = MaterialTheme.typography.labelSmall,
                 color = JarvisColors.TextPrimary
             )
         }
 
-        IconButton(onClick = { onOpenModal(ActiveModal.HISTORY) }, modifier = Modifier.size(36.dp)) {
-            Icon(Icons.Outlined.Forum, contentDescription = "Conversations", tint = JarvisColors.TextSecondary, modifier = Modifier.size(19.dp))
+        IconButton(onClick = { onOpenModal(ActiveModal.TASK_PLANNER) }, modifier = Modifier.size(32.dp)) {
+            Icon(
+                Icons.Outlined.EventNote,
+                contentDescription = "Task Schedule Planner",
+                tint = if (scheduledActiveCount > 0) JarvisColors.AccentSilver else JarvisColors.TextSecondary,
+                modifier = Modifier.size(18.dp)
+            )
         }
-        IconButton(onClick = { onOpenModal(ActiveModal.AGENTS_MANAGER) }, modifier = Modifier.size(36.dp)) {
-            Icon(Icons.Outlined.Hub, contentDescription = "Manage Agents", tint = JarvisColors.TextSecondary, modifier = Modifier.size(19.dp))
+        IconButton(onClick = { onOpenModal(ActiveModal.TASK_REPORTS) }, modifier = Modifier.size(32.dp)) {
+            Icon(
+                Icons.Outlined.Assessment,
+                contentDescription = "Task Return Report",
+                tint = if (unreadReportsCount > 0) JarvisColors.StatusPositive else JarvisColors.TextSecondary,
+                modifier = Modifier.size(18.dp)
+            )
         }
-        IconButton(onClick = { onOpenModal(ActiveModal.MEMORY_NOTES_REMINDERS) }, modifier = Modifier.size(36.dp)) {
-            Icon(Icons.Outlined.BookmarkBorder, contentDescription = "Memory, Notes & Reminders", tint = JarvisColors.TextSecondary, modifier = Modifier.size(19.dp))
+        IconButton(onClick = { onOpenModal(ActiveModal.HISTORY) }, modifier = Modifier.size(32.dp)) {
+            Icon(Icons.Outlined.Forum, contentDescription = "Conversations", tint = JarvisColors.TextSecondary, modifier = Modifier.size(18.dp))
         }
-        IconButton(onClick = { onOpenModal(ActiveModal.SETTINGS_API) }, modifier = Modifier.size(36.dp)) {
-            Icon(Icons.Outlined.Settings, contentDescription = "Settings & APIs", tint = JarvisColors.TextSecondary, modifier = Modifier.size(19.dp))
+        IconButton(onClick = { onOpenModal(ActiveModal.AGENTS_MANAGER) }, modifier = Modifier.size(32.dp)) {
+            Icon(Icons.Outlined.Hub, contentDescription = "Manage Agents", tint = JarvisColors.TextSecondary, modifier = Modifier.size(18.dp))
+        }
+        IconButton(onClick = { onOpenModal(ActiveModal.MEMORY_NOTES_REMINDERS) }, modifier = Modifier.size(32.dp)) {
+            Icon(Icons.Outlined.BookmarkBorder, contentDescription = "Memory, Notes & Reminders", tint = JarvisColors.TextSecondary, modifier = Modifier.size(18.dp))
+        }
+        IconButton(onClick = { onOpenModal(ActiveModal.SETTINGS_API) }, modifier = Modifier.size(32.dp)) {
+            Icon(Icons.Outlined.Settings, contentDescription = "Settings & APIs", tint = JarvisColors.TextSecondary, modifier = Modifier.size(18.dp))
         }
     }
 }

@@ -1,6 +1,7 @@
 package com.jarvis.assistant.scheduling
 
 import com.jarvis.assistant.domain.model.RecurrenceRule
+import com.jarvis.assistant.time.IstTime
 import java.time.DayOfWeek
 import java.time.Instant
 import java.time.LocalDate
@@ -68,7 +69,7 @@ object NaturalLanguageReminderParser {
 
     fun parse(
         command: String,
-        zoneId: ZoneId = ZoneId.systemDefault(),
+        zoneId: ZoneId = IstTime.ZONE_ID,
         nowEpochMs: Long = System.currentTimeMillis(),
         explicitTitleOverride: String? = null
     ): ReminderParseOutcome {
@@ -307,7 +308,7 @@ object NaturalLanguageReminderParser {
         referenceNowMs: Long = System.currentTimeMillis()
     ): Long? {
         if (recurrenceRule == RecurrenceRule.NONE) return null
-        val zone = runCatching { ZoneId.of(timezoneId) }.getOrDefault(ZoneId.systemDefault())
+        val zone = IstTime.resolveZone(timezoneId)
         var next = Instant.ofEpochMilli(currentScheduledMs).atZone(zone)
         val nowZdt = Instant.ofEpochMilli(referenceNowMs).atZone(zone)
         val wallTime = next.toLocalTime()
@@ -338,7 +339,7 @@ object NaturalLanguageReminderParser {
     }
 
     fun formatForDisplay(epochMs: Long, timezoneId: String): String {
-        val zone = runCatching { ZoneId.of(timezoneId) }.getOrDefault(ZoneId.systemDefault())
+        val zone = IstTime.resolveZone(timezoneId)
         return Instant.ofEpochMilli(epochMs).atZone(zone).format(displayFormatter)
     }
 

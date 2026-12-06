@@ -9,8 +9,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 
 /**
- * Restores active AlarmManager reminders and flags missed reminders after device reboot,
- * app update, or timezone/clock adjustments.
+ * Restores active AlarmManager reminders, recovers interrupted autonomous tasks, and reschedules
+ * due jobs after device reboot, app update, or timezone/clock adjustments.
  */
 class BootReceiver : BroadcastReceiver() {
 
@@ -25,7 +25,8 @@ class BootReceiver : BroadcastReceiver() {
                 handleSystemEvent(
                     action = action,
                     repository = AssistantPersistenceRepository(appContext),
-                    scheduler = ReminderScheduler(appContext)
+                    scheduler = ReminderScheduler(appContext),
+                    taskScheduler = AutonomousTaskScheduler(appContext)
                 )
             } finally {
                 pendingResult.finish()
@@ -45,11 +46,15 @@ class BootReceiver : BroadcastReceiver() {
             action: String,
             repository: AssistantPersistenceRepository,
             scheduler: ReminderScheduler,
-            nowMs: Long = System.currentTimeMillis()
+            nowMs: Long = System.currentTimeMillis(),
+            taskScheduler: AutonomousTaskScheduler? = null
         ): RecoverySummary? {
             if (action !in SUPPORTED_ACTIONS) return null
             val summary = scheduler.sweepAndReschedule(repository, nowMs)
             runCatching { scheduler.ensurePeriodicMaintenance() }
+            runCatching {
+                taskScheduler?.sweepAndRescheduleAfterBootOrRestart(repository, nowMs)
+            }
             return summary
         }
     }

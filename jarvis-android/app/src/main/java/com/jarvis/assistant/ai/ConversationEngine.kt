@@ -9,6 +9,7 @@ import com.jarvis.assistant.domain.model.MemoryEntry
 import com.jarvis.assistant.domain.model.MessageSender
 import com.jarvis.assistant.domain.model.ModelCapability
 import com.jarvis.assistant.security.SecretRedactor
+import com.jarvis.assistant.time.IstTime
 
 /**
  * Shared online-only conversational AI engine used identically by both text chat and voice turns.
@@ -51,8 +52,11 @@ class ConversationEngine(
             ""
         }
 
+        val istClockContext = " Current reference time: ${IstTime.formatFull(System.currentTimeMillis())} (${IstTime.DISPLAY_LABEL}). Always interpret schedules, reminders, and dates in IST unless the user explicitly specifies another timezone."
+
         val systemPrompt = buildString {
             append(BASE_SYSTEM_PROMPT)
+            append(istClockContext)
             append(voiceFormattingRule)
             append(memoryContext)
         }

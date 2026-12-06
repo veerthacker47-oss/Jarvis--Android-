@@ -14,7 +14,7 @@
 | `which java javac gradle sdkmanager adb aapt2` | **Missing Toolchain** | Printed `NO_ANDROID_TOOLCHAIN` — direct APK assembly cannot run inside this container. |
 | `find jarvis-android -name "*.apk"` | **0 APKs Found** | No `.apk` exists locally in `jarvis-android/` (`app/build/outputs/apk/debug/app-debug.apk` awaits GitHub Actions execution). |
 | GitHub CLI / Repo Check (`git remote -v`, `gh`) | **Not Connected to Shell** | `fatal: not a git repository` and `gh: not found`; remote GitHub workflow runs and artifacts cannot be triggered or downloaded from this agent container. |
-| Static Kotlin / XML / Resource Python Audit | **Passed (Static)** | Verified **60** main `.kt` files, **11** preserved test `.kt` files (**35** `@Test` methods), **8** XML resource files + `AndroidManifest.xml`, **8** manifest components, **0** unresolved internal imports, **0** protected Robolectric shadow calls, **0** unguarded >API-26 calls, and valid `build-apk.yml` YAML structure. |
+| Static Kotlin / XML / Resource Python Audit | **Passed (Static)** | Verified **78** main `.kt` files, **15** preserved/added test `.kt` files (**51** `@Test` methods), **8** XML resource files + `AndroidManifest.xml`, balanced delimiters across all **93** `.kt` files, **0** unresolved internal imports, **0** non-IST `ZoneId.systemDefault`/`TimeZone.getDefault`/`GlobalScope` calls in main code, **0** `BackHandler` system-navigation overrides, **0** hardcoded secrets, and valid `build-apk.yml` structure. |
 
 ---
 
@@ -41,12 +41,24 @@ The build workflows (`/.github/workflows/build-apk.yml` for the nested AI Studio
 
 ---
 
-## 3. Code & Security Fixes Verified in Workspace
+## 3. Code, Autonomous Architecture, Continuous Awareness & Security Upgrades Verified in Workspace
 
-1. **`SecretRedactor.kt` (Kotlin 2.1.0 Nullability)**: `redact(input: String?): String` handles `null` and empty strings cleanly without `!!`.
-2. **`ReminderSchedulerAndReceiversTest.kt:132`**: Uses public `notifManager.cancelAll()` instead of protected `ShadowNotificationManager.cancelAll()`. All **11** test files (`35` `@Test` functions) remain intact in `app/src/test/java/` for optional future runs.
-3. **`WebResearchEngine.kt`**: Disables automatic redirects (`followRedirects(false)`, `followSslRedirects(false)`), validates every redirect hop against private/loopback/metadata IPs, and uses fail-closed DNS validation.
-4. **Defensive & Resource Guards**: Fixed `ScreenUnderstandingEngine.kt` import, `AndroidDeviceAutomationBridge.kt` file path containment, malformed URL guards in all 3 API clients, and `ScreenCaptureConsentManager.kt` zero pixel-stride guard.
+1. **`IstTime.kt` (`Asia/Kolkata`, UTC+05:30)**: Standardized all task scheduling, reminders, chat clock context, notifications, settings display, and return reports to canonical IST (`Asia/Kolkata`).
+2. **Room v4 (`MIGRATION_2_3` & Non-Destructive `MIGRATION_3_4`)**:
+   - v3 tables: `scheduled_tasks`, `task_subtasks` (cascade FK checkpoints), and `browser_research_history`.
+   - v4 tables: `captured_knowledge` (URL + SHA-256 hash deduplication, confidence, verification status, cross-app grouping ID), `whatsapp_watch_rules`, and `whatsapp_action_logs`.
+3. **Autonomous Execution, Overrun Continuation & Recovery**:
+   - `TaskPlanningEngine`: Compound multi-task IST parsing, dependency wiring, missing/vague clarification detection, Instagram Reels / Cross-App Research / WhatsApp Watch categories, and optional editable sample schedule.
+   - `AutonomousTaskCoordinator`, `AutonomousTaskScheduler`, `AutonomousTaskWorker`, `TaskTriggerReceiver`, `JarvisTaskExecutionService` (`dataSync`), `NetworkConnectivityMonitor`, and `BootReceiver`: Ensures duplicate-free scheduled execution, continuous execution past expected time windows, offline `WAITING_NETWORK` pause -> reconnect resume, saved subtask checkpoints, and process-death/reboot recovery.
+   - `FinancialSafetyGuard`: Enforces educational-only boundaries for TradingView / market observation tasks with zero live trading or order placement.
+4. **Continuous Phone Awareness & Automatic Knowledge Capture**:
+   - `ContinuousAwarenessPolicy`, `JarvisAccessibilityService`, `ScreenUnderstandingEngine`, & `AndroidDeviceAutomationBridge`: Opt-in per-package authorization (Chrome, WhatsApp, Instagram, TradingView, Docs, etc.), semantic heading/expandable/hint extraction, expandable content triggering (`Show more` / `ACTION_EXPAND`), bounded intentional scrolling with diff verification, URL detection, and auth/OTP screen refusal.
+   - `AutomaticKnowledgeCaptureEngine`: Substance filter rejecting UI noise and protected OTP/auth text, auto-saving worthy findings into Room `captured_knowledge` + Notes with zero repeated prompts, and linking matching concepts across multiple apps (`CrossAppResearchGroup` syntheses).
+   - `WhatsAppAwarenessEngine` & `JarvisNotificationListenerService` (`NotificationReplyRegistry`): Captures important study/tuition/homework follow-ups, stores drafts by default, dispatches `RemoteInput` replies strictly only when an enabled rule has `autoSendApproved == true` and zero sensitive content, and logs every action outcome.
+   - `InstagramReelsResearchEngine`: Enforces session bounds (`maxReelsPerSession`, `maxReelDurationMinutes`), caption expansion + OCR inspection, promotional fluff filtering, facts-vs-opinion annotation, and honest OS/login barrier reporting.
+   - `FinancialMarketResearchEngine`: Multi-source public reading, conflict detection, verified facts vs forward speculation separation, and classification strictly into `Favourable factors observed`, `Unfavourable factors observed`, `Mixed or uncertain`, or `Insufficient evidence`.
+5. **In-App Navigation (`←` Back / `×` Close) & Dashboards**: Preserved `navigationStack`, Obsidian monochrome particle-face Home UI, and Android system navigation while adding `Knowledge` capture/cross-app/WhatsApp tabs in `MemoryNotesRemindersSheet`, Knowledge/Awareness summary views in `ExecutionReportSheet`, and Continuous Awareness + Reels Limits + WhatsApp Watch Rules configuration inside `PermissionWizardSheet` & `SettingsAndApiSheet`.
+6. **Security & Compatibility Guards**: `SecretRedactor` null-safety, public `notifManager.cancelAll()` in `ReminderSchedulerAndReceiversTest`, `WebResearchEngine` redirect/SSRF protection, and `AndroidDeviceAutomationBridge` path containment.
 
 ---
 
@@ -54,7 +66,7 @@ The build workflows (`/.github/workflows/build-apk.yml` for the nested AI Studio
 
 | Category | Count / Target | Honest Status | Notes |
 |---|---|---|---|
-| Unit & Robolectric Tests | 11 files (`35` `@Test` cases) | **Skipped (Not Executed, Not Passed)** | Files preserved in `app/src/test/java/`; removed from CI APK workflow and not run locally (`NO_ANDROID_TOOLCHAIN`). |
+| Unit & Robolectric Tests | 15 files (`51` `@Test` cases) | **Written in Workspace — Not Executed Locally** | Includes `KnowledgeAndAwarenessEngineTest`, `IstTimeAndPlannerTest`, `AutonomousExecutionAndRecoveryTest`, `JarvisDatabaseAndMemoryTest`, and `NavigationStackAndReportStateTest`; skipped in CI APK workflow and unexecuted locally (`NO_ANDROID_TOOLCHAIN`). |
 | Android Lint (`lintDebug`) | Debug variant | **Skipped (Not Executed, Not Passed)** | Removed from CI APK workflow and not run locally (`NO_ANDROID_TOOLCHAIN`). |
 | Instrumentation Tests | Android instrumentation | **Skipped (Not Executed, Not Passed)** | No device/emulator attached in container. |
 | Debug APK (`app-debug.apk`) | `com.jarvis.assistant.debug` (`minSdk 26`, `targetSdk 36`, `arm64-v8a`) | **Not Generated Locally / Pending GitHub Actions Run** | Workflow configured to build and verify with `aapt2` + `apksigner` once synced and executed on GitHub Actions. |
@@ -64,7 +76,7 @@ The build workflows (`/.github/workflows/build-apk.yml` for the nested AI Studio
 ## 5. 226-Requirement Audit Summary
 
 Per [`REQUIREMENTS_TRACEABILITY_226.md`](./REQUIREMENTS_TRACEABILITY_226.md):
-- **Implemented (`206`)**: `#2`–`#201`, `#204`–`#206`, `#224`–`#226` (all clean-room Kotlin/Compose/Room/Voice/Agent/Automation modules, documentation, and honest reporting implemented in workspace).
-- **Partially Implemented (`14`)**: `#202`, `#203`, `#208`, `#210`–`#212`, `#214`–`#220`, `#222` (35 test cases and static manifest/Gradle checks exist; test/lint execution was intentionally skipped in `build-apk.yml` and not executed locally).
+- **Implemented (`206`)**: `#2`–`#201`, `#204`–`#206`, `#224`–`#226` (all clean-room Kotlin/Compose/Room/Voice/Agent/Automation/Autonomous Scheduling/Continuous Awareness modules, documentation, and honest reporting implemented in workspace).
+- **Partially Implemented (`14`)**: `#202`, `#203`, `#208`, `#210`–`#212`, `#214`–`#220`, `#222` (51 test cases and static manifest/Gradle checks exist; test/lint execution was intentionally skipped in `build-apk.yml` and not executed locally).
 - **Not Verified (`6`)**: `#1` (generated APK), `#207` (live Kotlin compilation), `#209` (onboarding test), `#213` (chatbot test), `#221` (Galaxy A17 device test), `#223` (live `aapt2` APK artifact inspection).
 - **Not Implemented (`0`)**: All 226 requirements have corresponding implementation, configuration, preserved tests, or device checklists.

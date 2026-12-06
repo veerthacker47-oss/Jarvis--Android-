@@ -12,10 +12,15 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.DeleteOutline
@@ -41,25 +46,27 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalUriHandler
+import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.jarvis.assistant.domain.model.CapturedKnowledgeItem
 import com.jarvis.assistant.domain.model.MemoryEntry
 import com.jarvis.assistant.domain.model.NoteEntry
 import com.jarvis.assistant.domain.model.RecurrenceRule
 import com.jarvis.assistant.domain.model.ReminderEntry
 import com.jarvis.assistant.scheduling.NaturalLanguageReminderParser
 import com.jarvis.assistant.scheduling.ReminderParseOutcome
+import com.jarvis.assistant.time.IstTime
 import com.jarvis.assistant.ui.state.JarvisMainViewModel
 import com.jarvis.assistant.ui.state.JarvisUiState
 import com.jarvis.assistant.ui.theme.JarvisColors
-import java.text.SimpleDateFormat
-import java.util.Date
-import java.util.Locale
-import java.util.TimeZone
 
 private enum class AssistantPanelTab(val label: String) {
     MEMORY("Memory"),
     NOTES("Notes"),
     REMINDERS("Reminders"),
+    CAPTURED("Knowledge"),
     HISTORY("Task Log")
 }
 
@@ -74,12 +81,18 @@ private enum class ReminderFilter(val label: String) {
 fun MemoryNotesRemindersSheet(
     uiState: JarvisUiState,
     viewModel: JarvisMainViewModel,
-    onClose: () -> Unit
+    onClose: () -> Unit,
+    memoryListState: LazyListState = rememberLazyListState(),
+    notesListState: LazyListState = rememberLazyListState(),
+    remindersListState: LazyListState = rememberLazyListState(),
+    historyListState: LazyListState = rememberLazyListState(),
+    capturedListState: LazyListState = rememberLazyListState()
 ) {
     var tab by remember { mutableStateOf(AssistantPanelTab.MEMORY) }
     var searchQuery by remember { mutableStateOf("") }
     var reminderFilter by remember { mutableStateOf(ReminderFilter.ALL) }
     var nlpInput by remember { mutableStateOf("") }
+    val uriHandler = LocalUriHandler.current
 
     var editingMemory by remember { mutableStateOf<MemoryEntry?>(null) }
     var showMemoryDialog by remember { mutableStateOf(false) }
@@ -90,7 +103,8 @@ fun MemoryNotesRemindersSheet(
     var editingReminder by remember { mutableStateOf<ReminderEntry?>(null) }
     var showReminderDialog by remember { mutableStateOf(false) }
 
-    val dateFmt = remember { SimpleDateFormat("MMM d, HH:mm", Locale.getDefault()) }
+    var editingKnowledge by remember { mutableStateOf<CapturedKnowledgeItem?>(null) }
+
     val fieldColors = OutlinedTextFieldDefaults.colors(
         focusedContainerColor = JarvisColors.SurfaceDark,
         unfocusedContainerColor = JarvisColors.SurfaceDark,
@@ -108,15 +122,15 @@ fun MemoryNotesRemindersSheet(
     ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
+            verticalAlignment = Alignment.CenterVertically
         ) {
-            Column {
+            IconButton(onClick = onClose, modifier = Modifier.size(40.dp)) {
+                Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = "Back", tint = JarvisColors.PureWhite)
+            }
+            Spacer(modifier = Modifier.width(6.dp))
+            Column(modifier = Modifier.weight(1f)) {
                 Text("PERSONAL ASSISTANT DATA", style = MaterialTheme.typography.labelMedium, color = JarvisColors.AccentIce)
                 Text("Memory, Notes, Reminders & History", style = MaterialTheme.typography.headlineSmall, color = JarvisColors.TextPrimary)
-            }
-            IconButton(onClick = onClose) {
-                Icon(Icons.Outlined.Close, contentDescription = "Close", tint = JarvisColors.TextSecondary)
             }
         }
 
@@ -124,14 +138,16 @@ fun MemoryNotesRemindersSheet(
 
         Row(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(6.dp)
+            horizontalArrangement = Arrangement.spacedBy(4.dp)
         ) {
             AssistantPanelTab.entries.forEach { item ->
                 val selected = item == tab
-                val labelText = if (item == AssistantPanelTab.REMINDERS && uiState.missedRemindersCount > 0) {
-                    "${item.label} (${uiState.missedRemindersCount})"
-                } else {
-                    item.label
+                val labelText = when {
+                    item == AssistantPanelTab.REMINDERS && uiState.missedRemindersCount > 0 ->
+                        "${item.label} (${uiState.missedRemindersCount})"
+                    item == AssistantPanelTab.CAPTURED && uiState.capturedKnowledge.isNotEmpty() ->
+                        "${item.label} (${uiState.capturedKnowledge.size})"
+                    else -> item.label
                 }
                 Box(
                     modifier = Modifier
@@ -143,12 +159,14 @@ fun MemoryNotesRemindersSheet(
                             tab = item
                             searchQuery = ""
                         }
-                        .padding(vertical = 8.dp),
+                        .padding(horizontal = 2.dp, vertical = 8.dp),
                     contentAlignment = Alignment.Center
                 ) {
                     Text(
                         text = labelText,
                         style = MaterialTheme.typography.labelSmall,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                         color = if (selected) JarvisColors.Obsidian else JarvisColors.TextSecondary
                     )
                 }
@@ -202,6 +220,7 @@ fun MemoryNotesRemindersSheet(
                     }
                 }
                 LazyColumn(
+                    state = memoryListState,
                     modifier = Modifier.weight(1f),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
@@ -251,6 +270,7 @@ fun MemoryNotesRemindersSheet(
                     }
                 }
                 LazyColumn(
+                    state = notesListState,
                     modifier = Modifier.weight(1f),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
@@ -296,7 +316,7 @@ fun MemoryNotesRemindersSheet(
                         .padding(10.dp)
                 ) {
                     Text(
-                        text = "Natural-Language Scheduler (${TimeZone.getDefault().id})",
+                        text = "Natural-Language Scheduler (${IstTime.DISPLAY_LABEL})",
                         style = MaterialTheme.typography.labelSmall,
                         color = JarvisColors.AccentIce
                     )
@@ -412,6 +432,7 @@ fun MemoryNotesRemindersSheet(
                 }
 
                 LazyColumn(
+                    state = remindersListState,
                     modifier = Modifier.weight(1f),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
@@ -468,6 +489,258 @@ fun MemoryNotesRemindersSheet(
                 }
             }
 
+            AssistantPanelTab.CAPTURED -> {
+                val visibleKnowledge = remember(uiState.capturedKnowledge, queryLower) {
+                    if (queryLower.isEmpty()) uiState.capturedKnowledge
+                    else uiState.capturedKnowledge.filter { item ->
+                        item.title.lowercase().contains(queryLower) ||
+                            item.summary.lowercase().contains(queryLower) ||
+                            item.topic.lowercase().contains(queryLower) ||
+                            item.sourceApp.lowercase().contains(queryLower) ||
+                            item.sourceUrl.lowercase().contains(queryLower) ||
+                            item.evidenceClassification.lowercase().contains(queryLower)
+                    }
+                }
+                val visibleGroups = remember(uiState.crossAppGroups, queryLower) {
+                    if (queryLower.isEmpty()) uiState.crossAppGroups
+                    else uiState.crossAppGroups.filter { grp ->
+                        grp.topic.lowercase().contains(queryLower) ||
+                            grp.combinedSummary.lowercase().contains(queryLower) ||
+                            grp.distinctApps.any { it.lowercase().contains(queryLower) }
+                    }
+                }
+                val visibleWhatsAppLogs = remember(uiState.whatsAppActionLogs, queryLower) {
+                    if (queryLower.isEmpty()) uiState.whatsAppActionLogs
+                    else uiState.whatsAppActionLogs.filter { log ->
+                        log.senderOrGroup.lowercase().contains(queryLower) ||
+                            log.messagePreview.lowercase().contains(queryLower) ||
+                            log.outcomeNote.lowercase().contains(queryLower)
+                    }
+                }
+
+                Text(
+                    text = "Automatic research & screen findings are deduplicated by URL and SHA-256 hash, tagged with app source & IST time, and linked across apps.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = JarvisColors.TextMuted,
+                    modifier = Modifier.padding(bottom = 6.dp)
+                )
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    OutlinedButton(
+                        onClick = { viewModel.rebuildCrossAppKnowledgeLinks() },
+                        enabled = uiState.capturedKnowledge.size >= 2
+                    ) {
+                        Text("Refresh Cross-App Links", color = JarvisColors.PureWhite)
+                    }
+                    TextButton(
+                        onClick = { viewModel.clearAllCapturedKnowledge() },
+                        enabled = uiState.capturedKnowledge.isNotEmpty()
+                    ) {
+                        Text("Clear All", color = JarvisColors.StatusDanger)
+                    }
+                }
+
+                LazyColumn(
+                    state = capturedListState,
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    if (visibleKnowledge.isEmpty() && visibleGroups.isEmpty() && visibleWhatsAppLogs.isEmpty()) {
+                        item {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(JarvisColors.SurfaceDark)
+                                    .border(1.dp, JarvisColors.Hairline, RoundedCornerShape(10.dp))
+                                    .padding(14.dp)
+                            ) {
+                                Text(
+                                    text = "No captured knowledge items yet. Enable Continuous Phone Awareness in Permissions or run research/Instagram/market tasks.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = JarvisColors.TextSecondary
+                                )
+                            }
+                        }
+                    }
+
+                    if (visibleGroups.isNotEmpty()) {
+                        item {
+                            Text(
+                                text = "CROSS-APP RESEARCH LINKS (${visibleGroups.size})",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = JarvisColors.AccentIce,
+                                modifier = Modifier.padding(top = 4.dp)
+                            )
+                        }
+                        items(visibleGroups, key = { "grp-${it.groupId}" }) { group ->
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(JarvisColors.SurfaceElevated)
+                                    .border(1.dp, JarvisColors.Hairline, RoundedCornerShape(10.dp))
+                                    .padding(10.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Text(
+                                    text = "${group.topic} (${group.items.size} findings)",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = JarvisColors.TextPrimary
+                                )
+                                Text(
+                                    text = "Apps: ${group.distinctApps.joinToString(" • ")}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = JarvisColors.AccentIce
+                                )
+                                Text(
+                                    text = group.combinedSummary,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = JarvisColors.TextSecondary
+                                )
+                                Text(
+                                    text = "Updated ${IstTime.formatShort(group.updatedAtMs)}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = JarvisColors.TextMuted
+                                )
+                            }
+                        }
+                    }
+
+                    if (visibleKnowledge.isNotEmpty()) {
+                        item {
+                            Text(
+                                text = "CAPTURED KNOWLEDGE (${visibleKnowledge.size})",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = JarvisColors.AccentIce,
+                                modifier = Modifier.padding(top = 6.dp)
+                            )
+                        }
+                        items(visibleKnowledge, key = { it.id }) { item ->
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(JarvisColors.SurfaceDark)
+                                    .border(1.dp, JarvisColors.Hairline, RoundedCornerShape(10.dp))
+                                    .padding(10.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = "${item.topic.uppercase()} • ${item.sourceType.label} • ${(item.confidenceScore * 100).toInt()}%",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = JarvisColors.AccentIce
+                                        )
+                                        Text(
+                                            text = item.title,
+                                            style = MaterialTheme.typography.titleMedium,
+                                            color = JarvisColors.TextPrimary
+                                        )
+                                    }
+                                    IconButton(onClick = { editingKnowledge = item }) {
+                                        Icon(Icons.Outlined.Edit, contentDescription = "Edit Knowledge", tint = JarvisColors.TextSecondary)
+                                    }
+                                    IconButton(onClick = { viewModel.deleteCapturedKnowledgeItem(item.id) }) {
+                                        Icon(Icons.Outlined.DeleteOutline, contentDescription = "Delete Knowledge", tint = JarvisColors.StatusDanger)
+                                    }
+                                }
+                                Text(
+                                    text = item.summary,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = JarvisColors.TextSecondary
+                                )
+                                if (item.evidenceClassification.isNotBlank()) {
+                                    Text(
+                                        text = "Classification: ${item.evidenceClassification}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = JarvisColors.AccentSilver
+                                    )
+                                }
+                                Text(
+                                    text = "${item.sourceApp} • ${item.verificationStatus.label} • ${IstTime.formatShort(item.observedAtMs)}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = JarvisColors.TextMuted
+                                )
+                                if (!item.linkedTaskTitle.isNullOrBlank()) {
+                                    Text(
+                                        text = "Task: ${item.linkedTaskTitle}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = JarvisColors.TextMuted
+                                    )
+                                }
+                                if (item.sourceUrl.isNotBlank()) {
+                                    Text(
+                                        text = item.sourceUrl,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = JarvisColors.AccentSilver,
+                                        textDecoration = TextDecoration.Underline,
+                                        modifier = Modifier.clickable { runCatching { uriHandler.openUri(item.sourceUrl) } }
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    if (visibleWhatsAppLogs.isNotEmpty()) {
+                        item {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(top = 6.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = "WHATSAPP AWARENESS LOG (${visibleWhatsAppLogs.size})",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = JarvisColors.AccentIce
+                                )
+                                TextButton(onClick = { viewModel.clearWhatsAppActionLogs() }) {
+                                    Text("Clear Logs", color = JarvisColors.StatusDanger)
+                                }
+                            }
+                        }
+                        items(visibleWhatsAppLogs, key = { "wa-${it.id}" }) { log ->
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(JarvisColors.SurfaceDark)
+                                    .border(1.dp, JarvisColors.Hairline, RoundedCornerShape(10.dp))
+                                    .padding(10.dp),
+                                verticalArrangement = Arrangement.spacedBy(3.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Text(log.senderOrGroup, style = MaterialTheme.typography.titleMedium, color = JarvisColors.TextPrimary)
+                                    Text(log.outcomeStatus.label, style = MaterialTheme.typography.labelSmall, color = JarvisColors.AccentIce)
+                                }
+                                Text(log.messagePreview, style = MaterialTheme.typography.bodySmall, color = JarvisColors.TextSecondary)
+                                if (log.draftedReply.isNotBlank()) {
+                                    Text("Reply: ${log.draftedReply}", style = MaterialTheme.typography.labelSmall, color = JarvisColors.AccentSilver)
+                                }
+                                Text(
+                                    text = "${log.outcomeNote} • ${IstTime.formatShort(log.observedAtMs)}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = JarvisColors.TextMuted
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
             AssistantPanelTab.HISTORY -> {
                 val visibleHistory = remember(uiState.executionHistory, queryLower) {
                     if (queryLower.isEmpty()) uiState.executionHistory
@@ -490,6 +763,7 @@ fun MemoryNotesRemindersSheet(
                     }
                 }
                 LazyColumn(
+                    state = historyListState,
                     modifier = Modifier.weight(1f),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
@@ -513,7 +787,7 @@ fun MemoryNotesRemindersSheet(
                             if (item.resultDetails.isNotBlank()) {
                                 Text(item.resultDetails, style = MaterialTheme.typography.bodySmall, color = JarvisColors.TextMuted)
                             }
-                            Text(dateFmt.format(Date(item.timestampMs)), style = MaterialTheme.typography.labelSmall, color = JarvisColors.TextMuted)
+                            Text(IstTime.formatShort(item.timestampMs), style = MaterialTheme.typography.labelSmall, color = JarvisColors.TextMuted)
                         }
                     }
                 }
@@ -600,6 +874,92 @@ fun MemoryNotesRemindersSheet(
             }
         )
     }
+
+    editingKnowledge?.let { current ->
+        KnowledgeEditorDialog(
+            item = current,
+            onDismiss = { editingKnowledge = null },
+            onSave = { title, topic, summary ->
+                viewModel.updateCapturedKnowledgeItem(current.id, title, summary, topic)
+                editingKnowledge = null
+            }
+        )
+    }
+}
+
+@Composable
+private fun KnowledgeEditorDialog(
+    item: CapturedKnowledgeItem,
+    onDismiss: () -> Unit,
+    onSave: (title: String, topic: String, summary: String) -> Unit
+) {
+    var title by remember(item) { mutableStateOf(item.title) }
+    var topic by remember(item) { mutableStateOf(item.topic) }
+    var summary by remember(item) { mutableStateOf(item.summary) }
+    val fieldColors = OutlinedTextFieldDefaults.colors(
+        focusedContainerColor = JarvisColors.SurfaceDark,
+        unfocusedContainerColor = JarvisColors.SurfaceDark,
+        focusedBorderColor = JarvisColors.AccentSilver,
+        unfocusedBorderColor = JarvisColors.Hairline,
+        focusedTextColor = JarvisColors.TextPrimary,
+        unfocusedTextColor = JarvisColors.TextPrimary
+    )
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = JarvisColors.SurfaceElevated,
+        title = {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Text("Edit Captured Knowledge", color = JarvisColors.TextPrimary, modifier = Modifier.weight(1f))
+                IconButton(onClick = onDismiss, modifier = Modifier.size(32.dp)) {
+                    Icon(Icons.Outlined.Close, contentDescription = "Close", tint = JarvisColors.TextSecondary)
+                }
+            }
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(
+                    value = title,
+                    onValueChange = { title = it },
+                    label = { Text("Title") },
+                    singleLine = true,
+                    colors = fieldColors,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                OutlinedTextField(
+                    value = topic,
+                    onValueChange = { topic = it },
+                    label = { Text("Topic / Concept") },
+                    singleLine = true,
+                    colors = fieldColors,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                OutlinedTextField(
+                    value = summary,
+                    onValueChange = { summary = it },
+                    label = { Text("Summary") },
+                    minLines = 3,
+                    colors = fieldColors,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+        },
+        confirmButton = {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedButton(onClick = onDismiss) { Text("Cancel", color = JarvisColors.TextSecondary) }
+                Button(
+                    onClick = { onSave(title, topic, summary) },
+                    enabled = title.isNotBlank() && summary.isNotBlank(),
+                    colors = ButtonDefaults.buttonColors(containerColor = JarvisColors.PureWhite, contentColor = JarvisColors.Obsidian)
+                ) {
+                    Text("Save")
+                }
+            }
+        }
+    )
 }
 
 @Composable
@@ -624,10 +984,20 @@ private fun ReminderEditorDialog(
         onDismissRequest = onDismiss,
         containerColor = JarvisColors.SurfaceElevated,
         title = {
-            Text(
-                if (existing == null) "Create Reminder" else "Edit Reminder",
-                color = JarvisColors.TextPrimary
-            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Text(
+                    if (existing == null) "Create Reminder" else "Edit Reminder",
+                    color = JarvisColors.TextPrimary,
+                    modifier = Modifier.weight(1f)
+                )
+                IconButton(onClick = onDismiss, modifier = Modifier.size(32.dp)) {
+                    Icon(Icons.Outlined.Close, contentDescription = "Close", tint = JarvisColors.TextSecondary)
+                }
+            }
         },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -695,7 +1065,18 @@ private fun TwoFieldDialog(
     AlertDialog(
         onDismissRequest = onDismiss,
         containerColor = JarvisColors.SurfaceElevated,
-        title = { Text(title, color = JarvisColors.TextPrimary) },
+        title = {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Text(title, color = JarvisColors.TextPrimary, modifier = Modifier.weight(1f))
+                IconButton(onClick = onDismiss, modifier = Modifier.size(32.dp)) {
+                    Icon(Icons.Outlined.Close, contentDescription = "Close", tint = JarvisColors.TextSecondary)
+                }
+            }
+        },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedTextField(value = first, onValueChange = { first = it }, label = { Text(firstLabel) }, singleLine = true, colors = fieldColors, modifier = Modifier.fillMaxWidth())

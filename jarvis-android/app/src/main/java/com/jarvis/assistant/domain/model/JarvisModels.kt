@@ -110,7 +110,8 @@ enum class ToolId(val label: String, val sensitive: Boolean) {
     REMINDER_SCHEDULER("Reminders & Task Scheduler", false),
     NOTES_MEMORY("Notes & Memory", false),
     FILE_MANAGER("Permitted File Operations", true),
-    NOTIFICATIONS("Notification Reader", true)
+    NOTIFICATIONS("Notification Reader", true),
+    KNOWLEDGE_CAPTURE("Knowledge Capture & Synthesis", false)
 }
 
 data class AgentDefinition(
@@ -241,5 +242,7 @@ data class PermissionSnapshot(
     val overlayFeatureEnabled: Boolean = false,
     val notificationPolicyEnabled: Boolean = false,
     val notificationAllowedPackages: Set<String> = emptySet(),
-    val declinedOptionalIds: Set<String> = emptySet()
+    val declinedOptionalIds: Set<String> = emptySet(),
+    val continuousAwarenessEnabled: Boolean = false,
+    val authorizedAwarenessPackages: Set<String> = emptySet()
 )

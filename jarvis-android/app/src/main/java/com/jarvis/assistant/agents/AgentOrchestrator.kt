@@ -11,6 +11,7 @@ import com.jarvis.assistant.domain.model.ExecutionHistoryEntry
 import com.jarvis.assistant.domain.model.ModelCapability
 import com.jarvis.assistant.domain.model.ToolId
 import com.jarvis.assistant.security.SecretRedactor
+import com.jarvis.assistant.time.IstTime
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -42,7 +43,8 @@ class AgentOrchestrator(
     private val onHistoryRecorded: (ExecutionHistoryEntry) -> Unit = {},
     private val onRunFinishedNotice: (AgentRun) -> Unit = {},
     maxConcurrentRuns: Int = 3,
-    private val maxStepsPerRun: Int = 5
+    private val maxStepsPerRun: Int = 5,
+    private val onCaptureKnowledge: (suspend (AgentRun) -> Unit)? = null
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val concurrencyGate = Semaphore(maxConcurrentRuns.coerceIn(1, 6))
@@ -364,8 +366,16 @@ class AgentOrchestrator(
                     }
                 }
 
-                val safeOutput = SecretRedactor.redact(
-                    finalAnswer ?: "Reached step limit ($maxStepsPerRun) without a final response."
+                val isFinancialEducationAgent = agent.id == AgentRegistry.ID_MARKET_RESEARCH ||
+                    agent.id == AgentRegistry.ID_CHART_OBSERVER ||
+                    goal.contains("tradingview", ignoreCase = true) ||
+                    goal.contains("market", ignoreCase = true)
+
+                val safeOutput = FinancialSafetyGuard.enforceEducationalFraming(
+                    SecretRedactor.redact(
+                        finalAnswer ?: "Reached step limit ($maxStepsPerRun) without a final response."
+                    ),
+                    isMarketOrChartOutput = isFinancialEducationAgent
                 )
 
                 var completedRun: AgentRun? = null
@@ -389,6 +399,16 @@ class AgentOrchestrator(
                         )
                     )
                     onRunFinishedNotice(done)
+                    if (onCaptureKnowledge != null && !done.outputSummary.isNullOrBlank()) {
+                        val researchRelated = done.toolsUsed.any {
+                            it == ToolId.WEB_RESEARCH || it == ToolId.BROWSER_NAV || it == ToolId.SCREEN_OCR || it == ToolId.KNOWLEDGE_CAPTURE
+                        }
+                        if (researchRelated) {
+                            scope.launch {
+                                runCatching { onCaptureKnowledge.invoke(done) }
+                            }
+                        }
+                    }
                 }
             }
         } catch (_: CancellationException) {
@@ -408,6 +428,12 @@ class AgentOrchestrator(
         usedTools: MutableSet<ToolId>
     ): String? {
         val urlMatch = Regex("""https?://[^\s<>"'\)]+""").find(goal)?.value
+        val supportsWebResearch = agent.id in setOf(
+            AgentRegistry.ID_RESEARCH,
+            AgentRegistry.ID_MARKET_RESEARCH,
+            AgentRegistry.ID_AI_NEWS,
+            AgentRegistry.ID_DATA_COLLECTOR
+        )
         return if (urlMatch != null && ToolId.BROWSER_NAV in agent.allowedTools) {
             usedTools.add(ToolId.BROWSER_NAV)
             updateRun(runId) {
@@ -420,7 +446,7 @@ class AgentOrchestrator(
             }
             val args = buildJsonObject { put("url", urlMatch) }.toString()
             toolSandbox.invokeTool(context, ToolId.BROWSER_NAV.name, args).output
-        } else if (agent.id == AgentRegistry.ID_RESEARCH && ToolId.WEB_RESEARCH in agent.allowedTools) {
+        } else if (supportsWebResearch && ToolId.WEB_RESEARCH in agent.allowedTools) {
             usedTools.add(ToolId.WEB_RESEARCH)
             updateRun(runId) {
                 it.copy(
@@ -463,6 +489,7 @@ class AgentOrchestrator(
 
     private fun buildAgentSystemPrompt(agent: AgentDefinition): String = buildString {
         appendLine("You are independent agent '${agent.name}' operating inside J.A.R.V.I.S. for Android.")
+        appendLine("Current reference time: ${IstTime.formatFull(System.currentTimeMillis())} (${IstTime.DISPLAY_LABEL}).")
         appendLine("Role description: ${agent.description}")
         if (agent.systemInstructions.isNotBlank()) {
             appendLine("Specific instructions: ${agent.systemInstructions}")
@@ -471,7 +498,8 @@ class AgentOrchestrator(
         appendLine("1. Only invoke tools from your permitted list: ${agent.allowedTools.joinToString { it.name }}.")
         appendLine("2. Never claim an external phone action, WhatsApp message, purchase, or settings change succeeded unless a tool explicitly returned verified success.")
         appendLine("3. For web research, explicitly separate 'Retrieved Source Facts' (with exact URLs) from 'AI Analysis & Comparison'.")
-        appendLine("4. Never expose or request API keys or internal secrets.")
+        appendLine("4. Never execute real-money trades, place orders, handle brokerage logins, or issue personalized buy/sell instructions.")
+        appendLine("5. Never expose or request API keys or internal secrets.")
     }
 
     private inline fun updateRun(runId: String, transform: (AgentRun) -> AgentRun) {

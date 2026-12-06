@@ -14,12 +14,15 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.ArrowDownward
 import androidx.compose.material.icons.outlined.ArrowUpward
@@ -89,16 +92,31 @@ fun SettingsAndApiSheet(
     ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
+            verticalAlignment = Alignment.CenterVertically
         ) {
-            Column {
+            IconButton(onClick = onClose, modifier = Modifier.size(40.dp)) {
+                Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = "Back", tint = JarvisColors.PureWhite)
+            }
+            Spacer(modifier = Modifier.width(6.dp))
+            Column(modifier = Modifier.weight(1f)) {
                 Text("SYSTEM CONFIGURATION", style = MaterialTheme.typography.labelMedium, color = JarvisColors.AccentIce)
                 Text("Settings, AI Providers & Permissions", style = MaterialTheme.typography.headlineSmall, color = JarvisColors.TextPrimary)
             }
-            IconButton(onClick = onClose) {
-                Icon(Icons.Outlined.Close, contentDescription = "Close", tint = JarvisColors.TextSecondary)
-            }
+        }
+
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(top = 6.dp)
+                .clip(RoundedCornerShape(8.dp))
+                .background(JarvisColors.SurfaceDark)
+                .border(1.dp, JarvisColors.Hairline, RoundedCornerShape(8.dp))
+                .padding(horizontal = 10.dp, vertical = 6.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text("Active Time Zone", style = MaterialTheme.typography.labelSmall, color = JarvisColors.TextSecondary)
+            Text(uiState.activeTimeZoneLabel, style = MaterialTheme.typography.labelSmall, color = JarvisColors.AccentIce)
         }
 
         Spacer(modifier = Modifier.height(10.dp))
@@ -168,6 +186,7 @@ fun SettingsAndApiSheet(
                 onRevokeScreenCapture = viewModel::revokeScreenCaptureConsent,
                 onToggleOverlay = viewModel::setOverlayEnabled,
                 onToggleNotificationReader = viewModel::setNotificationReaderEnabled,
+                onToggleContinuousAwareness = viewModel::setContinuousAwarenessEnabled,
                 onOpenWizard = { viewModel.openModal(ActiveModal.PERMISSION_WIZARD) },
                 onRefresh = viewModel::refreshPermissions,
                 modifier = Modifier.weight(1f)
@@ -525,6 +544,7 @@ private fun PermissionsSection(
     onRevokeScreenCapture: () -> Unit,
     onToggleOverlay: (Boolean) -> Unit,
     onToggleNotificationReader: (Boolean) -> Unit,
+    onToggleContinuousAwareness: (Boolean) -> Unit,
     onOpenWizard: () -> Unit,
     onRefresh: () -> Unit,
     modifier: Modifier = Modifier
@@ -633,6 +653,12 @@ private fun PermissionsSection(
                 onCheckedChange = onToggleNotificationReader
             )
         }
+        VoiceToggleRow(
+            title = "Continuous Phone Awareness (${p.authorizedAwarenessPackages.size} apps)",
+            subtitle = "Opt-in background & foreground screen capture for authorized apps (Chrome, WhatsApp, Instagram). Configure apps & rules in Permission Wizard.",
+            checked = p.continuousAwarenessEnabled,
+            onCheckedChange = onToggleContinuousAwareness
+        )
         PermissionRow(
             title = "Battery Optimization Exemption",
             reason = "Optional. Explains Samsung/Android 16 background policies for long-running voice sessions.",
@@ -726,7 +752,22 @@ private fun ProviderEditorDialog(
     AlertDialog(
         onDismissRequest = onDismiss,
         containerColor = JarvisColors.SurfaceElevated,
-        title = { Text(if (initial == null) "Add AI Provider" else "Edit ${initial.displayName}", color = JarvisColors.TextPrimary) },
+        title = {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Text(
+                    if (initial == null) "Add AI Provider" else "Edit ${initial.displayName}",
+                    color = JarvisColors.TextPrimary,
+                    modifier = Modifier.weight(1f)
+                )
+                IconButton(onClick = onDismiss, modifier = Modifier.size(32.dp)) {
+                    Icon(Icons.Outlined.Close, contentDescription = "Close", tint = JarvisColors.TextSecondary)
+                }
+            }
+        },
         text = {
             Column(
                 modifier = Modifier.verticalScroll(rememberScrollState()),
@@ -835,7 +876,18 @@ private fun AddKeyDialog(
     AlertDialog(
         onDismissRequest = onDismiss,
         containerColor = JarvisColors.SurfaceElevated,
-        title = { Text("Add API Key", color = JarvisColors.TextPrimary) },
+        title = {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Text("Add API Key", color = JarvisColors.TextPrimary, modifier = Modifier.weight(1f))
+                IconButton(onClick = onDismiss, modifier = Modifier.size(32.dp)) {
+                    Icon(Icons.Outlined.Close, contentDescription = "Close", tint = JarvisColors.TextSecondary)
+                }
+            }
+        },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedTextField(value = label, onValueChange = { label = it }, label = { Text("Key Label") }, singleLine = true, colors = fieldColors, modifier = Modifier.fillMaxWidth())
@@ -882,7 +934,18 @@ private fun ReplaceKeyDialog(
     AlertDialog(
         onDismissRequest = onDismiss,
         containerColor = JarvisColors.SurfaceElevated,
-        title = { Text("Change API Key Secret", color = JarvisColors.TextPrimary) },
+        title = {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Text("Change API Key Secret", color = JarvisColors.TextPrimary, modifier = Modifier.weight(1f))
+                IconButton(onClick = onDismiss, modifier = Modifier.size(32.dp)) {
+                    Icon(Icons.Outlined.Close, contentDescription = "Close", tint = JarvisColors.TextSecondary)
+                }
+            }
+        },
         text = {
             OutlinedTextField(
                 value = rawKey,

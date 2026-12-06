@@ -16,30 +16,47 @@ import com.jarvis.assistant.ai.routing.ProviderRepository
 import com.jarvis.assistant.ai.routing.ProviderRouter
 import com.jarvis.assistant.automation.AccessibilityBridge
 import com.jarvis.assistant.automation.AndroidDeviceAutomationBridge
+import com.jarvis.assistant.automation.ContinuousAwarenessPolicy
 import com.jarvis.assistant.automation.JarvisOverlayController
 import com.jarvis.assistant.automation.NotificationAccessPolicy
+import com.jarvis.assistant.automation.NotificationBridge
 import com.jarvis.assistant.automation.PermissionCatalog
 import com.jarvis.assistant.automation.PermissionItemId
 import com.jarvis.assistant.automation.ScreenCaptureConsentManager
 import com.jarvis.assistant.automation.ScreenUnderstandingEngine
+import com.jarvis.assistant.automation.WhatsAppAwarenessEngine
 import com.jarvis.assistant.data.local.AssistantPersistenceRepository
 import com.jarvis.assistant.domain.model.AgentRun
 import com.jarvis.assistant.domain.model.AgentRunStatus
 import com.jarvis.assistant.domain.model.AssistantPhase
+import com.jarvis.assistant.domain.model.AutonomousTaskStatus
 import com.jarvis.assistant.domain.model.ChatConversation
 import com.jarvis.assistant.domain.model.ChatMessage
 import com.jarvis.assistant.domain.model.ExecutionHistoryEntry
+import com.jarvis.assistant.domain.model.KnowledgeSourceType
 import com.jarvis.assistant.domain.model.MessageSender
 import com.jarvis.assistant.domain.model.ModelCapability
 import com.jarvis.assistant.domain.model.ProviderKind
 import com.jarvis.assistant.domain.model.RecurrenceRule
 import com.jarvis.assistant.domain.model.ReminderEntry
+import com.jarvis.assistant.domain.model.ScheduledTask
+import com.jarvis.assistant.domain.model.TaskCategory
+import com.jarvis.assistant.domain.model.TaskResourceLockGroup
+import com.jarvis.assistant.domain.model.VerificationStatus
+import com.jarvis.assistant.domain.model.WhatsAppWatchRule
+import com.jarvis.assistant.knowledge.AutomaticKnowledgeCaptureEngine
+import com.jarvis.assistant.planning.TaskPlanningEngine
+import com.jarvis.assistant.scheduling.AutonomousTaskCoordinator
+import com.jarvis.assistant.scheduling.AutonomousTaskScheduler
 import com.jarvis.assistant.scheduling.NaturalLanguageReminderParser
+import com.jarvis.assistant.scheduling.NetworkConnectivityMonitor
 import com.jarvis.assistant.scheduling.ParsedReminderSchedule
+import com.jarvis.assistant.scheduling.ReminderNotificationHelper
 import com.jarvis.assistant.scheduling.ReminderParseOutcome
 import com.jarvis.assistant.scheduling.ReminderScheduler
 import com.jarvis.assistant.security.EncryptedKeyVault
 import com.jarvis.assistant.security.SecretRedactor
+import com.jarvis.assistant.time.IstTime
 import com.jarvis.assistant.voice.VoiceSessionCoordinator
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -50,10 +67,9 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
 import java.time.Instant
-import java.time.ZoneId
 import java.time.ZonedDateTime
-import java.util.TimeZone
 import java.util.UUID
 
 class JarvisMainViewModel(application: Application) : AndroidViewModel(application) {
@@ -65,6 +81,9 @@ class JarvisMainViewModel(application: Application) : AndroidViewModel(applicati
 
     private val persistenceRepo = AssistantPersistenceRepository(application)
     private val reminderScheduler = ReminderScheduler(application)
+    private val taskScheduler = AutonomousTaskScheduler(application)
+    private val networkMonitor = NetworkConnectivityMonitor(application)
+    private val taskCoordinator = AutonomousTaskCoordinator.shared(application)
 
     private val agentRegistry = AgentRegistry(application)
     private val approvalGate = ApprovalGate()
@@ -95,7 +114,7 @@ class JarvisMainViewModel(application: Application) : AndroidViewModel(applicati
 
         override fun createReminder(title: String, description: String, delayMinutes: Long): String {
             val triggerAt = System.currentTimeMillis() + (delayMinutes.coerceAtLeast(1L) * 60_000L)
-            val tz = TimeZone.getDefault().id
+            val tz = IstTime.ZONE_ID_STRING
             val entry = ReminderEntry(
                 title = title.trim().ifEmpty { "Scheduled Reminder" },
                 description = description.trim(),
@@ -132,9 +151,66 @@ class JarvisMainViewModel(application: Application) : AndroidViewModel(applicati
                 }
             }
         }
+
+        override fun saveKnowledgeFinding(
+            title: String,
+            summary: String,
+            topic: String,
+            sourceApp: String,
+            sourceUrl: String
+        ): String {
+            val saved = runBlocking(Dispatchers.IO) {
+                knowledgeCaptureEngine.captureStructuredFinding(
+                    title = title,
+                    summary = summary,
+                    topic = topic,
+                    sourceType = KnowledgeSourceType.AGENT_NOTE,
+                    sourceApp = sourceApp,
+                    sourceUrl = sourceUrl,
+                    verificationStatus = if (sourceUrl.isNotBlank()) VerificationStatus.VERIFIED_SOURCE else VerificationStatus.SCREEN_OBSERVED,
+                    alsoSyncToNotes = true
+                )
+            }
+            return if (saved != null) {
+                "Captured structured finding '${saved.title}' under '${saved.topic}'."
+            } else {
+                "Finding skipped (insufficient or restricted content)."
+            }
+        }
+
+        override fun findCrossAppKnowledge(query: String): List<String> {
+            val q = query.trim().lowercase()
+            return _uiState.value.capturedKnowledge
+                .filter { q.isEmpty() || it.title.lowercase().contains(q) || it.topic.lowercase().contains(q) || it.summary.lowercase().contains(q) }
+                .take(10)
+                .map { "[${it.sourceApp} • ${it.topic}] ${it.title}: ${it.summary.take(180)}" }
+        }
     }
 
     private val notificationPolicy = NotificationAccessPolicy(application)
+    private val awarenessPolicy = ContinuousAwarenessPolicy(application)
+    private val knowledgeCaptureEngine = AutomaticKnowledgeCaptureEngine(persistenceRepo)
+    private val whatsAppAwarenessEngine = WhatsAppAwarenessEngine(
+        context = application,
+        repository = persistenceRepo,
+        notifier = { sender, body, autoReplied ->
+            ReminderNotificationHelper.showWhatsAppAwarenessNotification(
+                context = application,
+                senderOrGroup = sender,
+                summary = body,
+                autoReplied = autoReplied
+            )
+            _uiState.update {
+                it.copy(
+                    statusNotice = if (autoReplied) {
+                        "WhatsApp auto-replied to $sender"
+                    } else {
+                        "WhatsApp follow-up saved from $sender"
+                    }
+                )
+            }
+        }
+    )
     private val screenUnderstandingEngine = ScreenUnderstandingEngine(
         context = application,
         providerRouter = providerRouter
@@ -172,6 +248,23 @@ class JarvisMainViewModel(application: Application) : AndroidViewModel(applicati
         },
         onRunFinishedNotice = { finishedRun ->
             postAgentCompletionToActiveChat(finishedRun)
+        },
+        onCaptureKnowledge = { doneRun ->
+            val summary = doneRun.outputSummary.orEmpty()
+            if (summary.length >= 40) {
+                knowledgeCaptureEngine.captureStructuredFinding(
+                    title = doneRun.taskTitle,
+                    summary = summary.take(1_200),
+                    topic = AutomaticKnowledgeCaptureEngine.inferTopicFromText("${doneRun.taskTitle} $summary"),
+                    sourceType = KnowledgeSourceType.WEB_ARTICLE,
+                    sourceApp = doneRun.agentName,
+                    linkedTaskId = doneRun.id,
+                    linkedTaskTitle = doneRun.taskTitle,
+                    verificationStatus = VerificationStatus.VERIFIED_SOURCE,
+                    confidenceScore = 0.8f,
+                    alsoSyncToNotes = false
+                )
+            }
         }
     )
 
@@ -204,6 +297,13 @@ class JarvisMainViewModel(application: Application) : AndroidViewModel(applicati
     init {
         refreshPermissions()
         hydratePersistentData()
+        networkMonitor.registerReconnectionListener { online ->
+            _uiState.update { it.copy(isOnline = online) }
+            if (online) {
+                taskScheduler.enqueueUniqueSweepWorker()
+                taskCoordinator.triggerImmediateSweep()
+            }
+        }
 
         viewModelScope.launch {
             providerRepository.providers.collect { savedProviders ->
@@ -268,6 +368,23 @@ class JarvisMainViewModel(application: Application) : AndroidViewModel(applicati
                 _uiState.update { it.copy(liveVoicePartial = partial) }
             }
         }
+        viewModelScope.launch(Dispatchers.IO) {
+            AccessibilityBridge.observationEvents.collect { event ->
+                if (awarenessPolicy.isPackageAuthorized(event.packageName, getApplication<Application>().packageName)) {
+                    knowledgeCaptureEngine.captureFromScreenObservation(event)
+                }
+            }
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            NotificationBridge.recentItems.collect { items ->
+                if (notificationPolicy.isReaderEnabled()) {
+                    val ownPkg = getApplication<Application>().packageName
+                    items.take(4).forEach { notif ->
+                        whatsAppAwarenessEngine.processNotification(notif, ownPackageName = ownPkg)
+                    }
+                }
+            }
+        }
     }
 
     private fun hydratePersistentData() {
@@ -291,10 +408,20 @@ class JarvisMainViewModel(application: Application) : AndroidViewModel(applicati
             }
 
             val sweep = reminderScheduler.sweepAndReschedule(persistenceRepo)
+            val taskRecovery = runCatching {
+                taskScheduler.sweepAndRescheduleAfterBootOrRestart(persistenceRepo)
+            }.getOrNull()
+
             if (sweep.missedCount > 0) {
                 _uiState.update {
                     it.copy(
                         statusNotice = "${sweep.missedCount} reminder(s) missed while inactive; inspect Assistant Data -> Reminders."
+                    )
+                }
+            } else if (taskRecovery != null && taskRecovery.interruptedRecoveredCount > 0) {
+                _uiState.update {
+                    it.copy(
+                        statusNotice = "${taskRecovery.interruptedRecoveredCount} interrupted task(s) queued to resume automatically."
                     )
                 }
             }
@@ -329,8 +456,47 @@ class JarvisMainViewModel(application: Application) : AndroidViewModel(applicati
             }
         }
         viewModelScope.launch {
+            persistenceRepo.scheduledTasksFlow.collect { savedTasks ->
+                val report = withContext(Dispatchers.IO) {
+                    persistenceRepo.buildExecutionReturnReport(savedTasks)
+                }
+                _uiState.update { state ->
+                    state.copy(
+                        scheduledTasks = savedTasks,
+                        returnReport = report
+                    )
+                }
+            }
+        }
+        viewModelScope.launch {
+            persistenceRepo.browserResearchHistoryFlow.collect { entries ->
+                _uiState.update { it.copy(browserResearchHistory = entries) }
+            }
+        }
+        viewModelScope.launch {
             persistenceRepo.executionHistoryFlow.collect { savedHistory ->
                 _uiState.update { it.copy(executionHistory = savedHistory) }
+            }
+        }
+        viewModelScope.launch {
+            persistenceRepo.capturedKnowledgeFlow.collect { items ->
+                val groups = knowledgeCaptureEngine.buildCrossAppGroups(items)
+                _uiState.update {
+                    it.copy(
+                        capturedKnowledge = items,
+                        crossAppGroups = groups
+                    )
+                }
+            }
+        }
+        viewModelScope.launch {
+            persistenceRepo.whatsAppWatchRulesFlow.collect { rules ->
+                _uiState.update { it.copy(whatsAppWatchRules = rules) }
+            }
+        }
+        viewModelScope.launch {
+            persistenceRepo.whatsAppActionLogsFlow.collect { logs ->
+                _uiState.update { it.copy(whatsAppActionLogs = logs) }
             }
         }
     }
@@ -343,9 +509,9 @@ class JarvisMainViewModel(application: Application) : AndroidViewModel(applicati
                 ChatMessage(
                     sender = MessageSender.SYSTEM,
                     content = if (hasEnabledKey) {
-                        "J.A.R.V.I.S. online. Persistent database, encrypted credentials, and independent agents ready."
+                        "J.A.R.V.I.S. online (${IstTime.DISPLAY_LABEL}). Persistent database, encrypted credentials, and autonomous agents ready."
                     } else {
-                        "J.A.R.V.I.S. ready. Configure an online AI provider key in Settings -> AI & Routing to begin."
+                        "J.A.R.V.I.S. ready (${IstTime.DISPLAY_LABEL}). Configure an online AI provider key in Settings -> AI & Routing to begin."
                     }
                 )
             )
@@ -362,7 +528,11 @@ class JarvisMainViewModel(application: Application) : AndroidViewModel(applicati
             activeConversationId = initialConversation.id,
             providers = savedProviders,
             agents = agentRegistry.snapshot(),
-            permissions = PermissionStatusChecker.inspect(getApplication())
+            permissions = PermissionStatusChecker.inspect(getApplication()),
+            maxReelsPerSession = awarenessPolicy.maxReelsPerSession(),
+            maxReelDurationMinutes = awarenessPolicy.maxReelDurationMinutes(),
+            isOnline = networkMonitor.isOnline(),
+            activeTimeZoneLabel = IstTime.DISPLAY_LABEL
         )
     }
 
@@ -395,6 +565,106 @@ class JarvisMainViewModel(application: Application) : AndroidViewModel(applicati
         refreshPermissions()
     }
 
+    fun setContinuousAwarenessEnabled(enabled: Boolean) {
+        awarenessPolicy.setAwarenessEnabled(enabled)
+        refreshPermissions()
+    }
+
+    fun setAwarenessPackageAuthorized(packageName: String, authorized: Boolean) {
+        awarenessPolicy.setPackageAuthorized(packageName, authorized)
+        refreshPermissions()
+    }
+
+    fun updateReelLimits(maxReels: Int, maxMinutes: Int) {
+        awarenessPolicy.setReelLimits(maxReels, maxMinutes)
+        _uiState.update {
+            it.copy(
+                maxReelsPerSession = awarenessPolicy.maxReelsPerSession(),
+                maxReelDurationMinutes = awarenessPolicy.maxReelDurationMinutes()
+            )
+        }
+    }
+
+    fun updateCapturedKnowledgeItem(id: String, title: String, summary: String, topic: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val updated = persistenceRepo.updateCapturedKnowledgeFields(id, title, summary, topic)
+            if (updated != null) {
+                knowledgeCaptureEngine.linkRelatedCrossAppKnowledge(updated)
+            }
+        }
+    }
+
+    fun deleteCapturedKnowledgeItem(id: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            persistenceRepo.deleteCapturedKnowledge(id)
+        }
+    }
+
+    fun clearAllCapturedKnowledge() {
+        viewModelScope.launch(Dispatchers.IO) {
+            persistenceRepo.clearAllCapturedKnowledge()
+        }
+    }
+
+    fun rebuildCrossAppKnowledgeLinks() {
+        viewModelScope.launch(Dispatchers.IO) {
+            val all = persistenceRepo.loadCapturedKnowledge(limit = 300)
+            all.take(25).forEach { knowledgeCaptureEngine.linkRelatedCrossAppKnowledge(it) }
+            _uiState.update { it.copy(statusNotice = "Updated cross-app knowledge links.") }
+        }
+    }
+
+    fun saveWhatsAppWatchRule(
+        existingId: String? = null,
+        name: String,
+        contactOrGroupFilter: String,
+        keywordsRaw: String,
+        replyTemplate: String,
+        autoSendApproved: Boolean,
+        captureNotesAutomatically: Boolean = true
+    ) {
+        val keywords = keywordsRaw.split(",").map { it.trim() }.filter { it.isNotEmpty() }
+        val rule = WhatsAppWatchRule(
+            id = existingId ?: UUID.randomUUID().toString(),
+            name = name.trim().ifBlank { "WhatsApp Watch Rule" },
+            contactOrGroupFilter = contactOrGroupFilter.trim(),
+            topicKeywords = keywords,
+            replyTemplate = replyTemplate.trim(),
+            autoSendApproved = autoSendApproved,
+            captureNotesAutomatically = captureNotesAutomatically,
+            enabled = true
+        )
+        viewModelScope.launch(Dispatchers.IO) {
+            persistenceRepo.upsertWhatsAppWatchRule(rule)
+        }
+    }
+
+    fun toggleWhatsAppRuleEnabled(id: String) {
+        val existing = _uiState.value.whatsAppWatchRules.firstOrNull { it.id == id } ?: return
+        viewModelScope.launch(Dispatchers.IO) {
+            persistenceRepo.upsertWhatsAppWatchRule(existing.copy(enabled = !existing.enabled))
+        }
+    }
+
+    fun toggleWhatsAppRuleAutoSend(id: String) {
+        val existing = _uiState.value.whatsAppWatchRules.firstOrNull { it.id == id } ?: return
+        viewModelScope.launch(Dispatchers.IO) {
+            persistenceRepo.upsertWhatsAppWatchRule(existing.copy(autoSendApproved = !existing.autoSendApproved))
+        }
+    }
+
+    fun deleteWhatsAppWatchRule(id: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            persistenceRepo.deleteWhatsAppWatchRule(id)
+        }
+    }
+
+    fun clearWhatsAppActionLogs() {
+        viewModelScope.launch(Dispatchers.IO) {
+            persistenceRepo.clearWhatsAppActionLogs()
+        }
+    }
+
     fun onMediaProjectionConsentResult(resultCode: Int, data: Intent?) {
         ScreenCaptureConsentManager.onConsentResult(resultCode, data)
         refreshPermissions()
@@ -420,18 +690,54 @@ class JarvisMainViewModel(application: Application) : AndroidViewModel(applicati
     }
 
     fun reopenOnboarding() {
-        _uiState.update { it.copy(showOnboarding = true, activeModal = ActiveModal.NONE) }
+        _uiState.update {
+            it.copy(
+                showOnboarding = true,
+                activeModal = ActiveModal.NONE,
+                navigationStack = emptyList()
+            )
+        }
     }
 
     fun openModal(modal: ActiveModal) {
+        if (modal == ActiveModal.NONE) {
+            closeModal()
+            return
+        }
         if (modal == ActiveModal.SETTINGS_API || modal == ActiveModal.PERMISSION_WIZARD) {
             refreshPermissions()
         }
-        _uiState.update { it.copy(activeModal = modal) }
+        _uiState.update { current ->
+            if (current.activeModal == modal) return@update current
+            val nextStack = if (current.activeModal == ActiveModal.NONE) {
+                emptyList()
+            } else {
+                val base = current.navigationStack
+                if (base.lastOrNull() == current.activeModal) base else base + current.activeModal
+            }
+            current.copy(
+                activeModal = modal,
+                navigationStack = nextStack
+            )
+        }
+    }
+
+    fun navigateBackInApp() {
+        _uiState.update { current ->
+            if (current.navigationStack.isEmpty()) {
+                current.copy(activeModal = ActiveModal.NONE, navigationStack = emptyList())
+            } else {
+                val previous = current.navigationStack.last()
+                current.copy(
+                    activeModal = previous,
+                    navigationStack = current.navigationStack.dropLast(1)
+                )
+            }
+        }
     }
 
     fun closeModal() {
-        _uiState.update { it.copy(activeModal = ActiveModal.NONE) }
+        _uiState.update { it.copy(activeModal = ActiveModal.NONE, navigationStack = emptyList()) }
     }
 
     fun toggleAgentDashboard() {
@@ -472,6 +778,18 @@ class JarvisMainViewModel(application: Application) : AndroidViewModel(applicati
         // Direct natural-language reminder command handling (works via text & voice with ambiguity guard)
         if (NaturalLanguageReminderParser.isLikelyReminderCommand(trimmed)) {
             handleNaturalLanguageReminderTurn(
+                rawCommand = trimmed,
+                conversationId = activeConv.id,
+                conversationTitle = updatedTitle,
+                userMsg = userMsg,
+                viaVoice = viaVoice
+            )
+            return
+        }
+
+        // Autonomous multi-task / scheduled IST workflow planning
+        if (TaskPlanningEngine.isLikelyAutonomousTaskPlanCommand(trimmed)) {
+            handleAutonomousTaskPlanningTurn(
                 rawCommand = trimmed,
                 conversationId = activeConv.id,
                 conversationTitle = updatedTitle,
@@ -693,11 +1011,270 @@ class JarvisMainViewModel(application: Application) : AndroidViewModel(applicati
         }
     }
 
+    private fun handleAutonomousTaskPlanningTurn(
+        rawCommand: String,
+        conversationId: String,
+        conversationTitle: String,
+        userMsg: ChatMessage,
+        viaVoice: Boolean
+    ) {
+        val outcome = TaskPlanningEngine.planFromNaturalLanguage(
+            input = rawCommand,
+            registry = agentRegistry
+        )
+        viewModelScope.launch {
+            if (outcome.tasks.isNotEmpty()) {
+                withContext(Dispatchers.IO) {
+                    persistenceRepo.upsertScheduledPlan(outcome.tasks)
+                    outcome.tasks.forEach { task ->
+                        taskScheduler.scheduleTask(task)
+                    }
+                }
+                taskCoordinator.triggerImmediateSweep()
+            }
+            val replyText = if (outcome.tasks.isNotEmpty()) {
+                outcome.summaryForUser
+            } else if (outcome.blockedReasons.isNotEmpty()) {
+                outcome.blockedReasons.joinToString("\n")
+            } else {
+                "Could not identify actionable scheduled tasks in that request. Open Schedule Planner to create or edit tasks directly."
+            }
+            val msg = ChatMessage(
+                sender = MessageSender.ASSISTANT,
+                content = replyText,
+                viaVoice = viaVoice,
+                providerUsed = "Task Planner (IST)"
+            )
+            appendMessagesToConversation(conversationId, conversationTitle, listOf(userMsg, msg))
+            if (outcome.tasks.isNotEmpty()) {
+                _uiState.update {
+                    it.copy(
+                        statusNotice = "Scheduled ${outcome.tasks.size} autonomous task(s) in IST. Open Planner to review or edit."
+                    )
+                }
+            }
+            if (viaVoice) {
+                voiceCoordinator.speakReply(replyText, wasVoiceTurn = true)
+            }
+        }
+    }
+
+    fun scheduleNaturalTaskPlanFromUi(command: String) {
+        val clean = SecretRedactor.redact(command.trim())
+        if (clean.isEmpty()) return
+        val outcome = TaskPlanningEngine.planFromNaturalLanguage(
+            input = clean,
+            registry = agentRegistry
+        )
+        if (outcome.tasks.isEmpty()) {
+            val notice = outcome.blockedReasons.firstOrNull()
+                ?: outcome.missingInfoNotes.firstOrNull()
+                ?: "No valid tasks could be parsed from that command."
+            _uiState.update { it.copy(statusNotice = notice) }
+            return
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            persistenceRepo.upsertScheduledPlan(outcome.tasks)
+            outcome.tasks.forEach { task -> taskScheduler.scheduleTask(task) }
+            taskCoordinator.triggerImmediateSweep()
+            _uiState.update {
+                it.copy(
+                    statusNotice = if (outcome.missingInfoNotes.isNotEmpty()) {
+                        "Scheduled ${outcome.tasks.size} task(s) (IST). Review ${outcome.missingInfoNotes.size} note(s)."
+                    } else {
+                        "Scheduled ${outcome.tasks.size} autonomous task(s) in ${IstTime.DISPLAY_LABEL}."
+                    }
+                )
+            }
+        }
+    }
+
+    fun loadEditableSamplePlan() {
+        val sample = TaskPlanningEngine.createEditableMorningTemplate(registry = agentRegistry)
+        viewModelScope.launch(Dispatchers.IO) {
+            persistenceRepo.upsertScheduledPlan(sample)
+            sample.forEach { task -> taskScheduler.scheduleTask(task) }
+            _uiState.update {
+                it.copy(statusNotice = "Loaded editable IST morning template (${sample.size} tasks). Tap any card to customize times or targets.")
+            }
+        }
+    }
+
+    fun saveOrEditScheduledTask(
+        existingId: String?,
+        title: String,
+        description: String,
+        goalPrompt: String,
+        scheduledStartMs: Long,
+        expectedDurationMinutes: Int,
+        agentId: String,
+        targetUrls: List<String>
+    ) {
+        val cleanTitle = title.trim()
+        if (cleanTitle.isEmpty()) return
+        val matchedAgent = agentRegistry.snapshot().firstOrNull { it.id == agentId }
+            ?: agentRegistry.snapshot().firstOrNull()
+        val now = System.currentTimeMillis()
+        viewModelScope.launch(Dispatchers.IO) {
+            val existing = existingId?.let { persistenceRepo.findScheduledTaskById(it) }
+            val lockGroup = if (existing?.category == TaskCategory.CHART_OBSERVATION ||
+                cleanTitle.contains("chart", ignoreCase = true) ||
+                cleanTitle.contains("tradingview", ignoreCase = true)
+            ) {
+                TaskResourceLockGroup.SCREEN_BROWSER
+            } else {
+                existing?.resourceLockGroup ?: TaskResourceLockGroup.NONE
+            }
+
+            val updated = if (existing != null) {
+                existing.copy(
+                    title = cleanTitle,
+                    description = description.trim().ifEmpty { cleanTitle },
+                    goalPrompt = goalPrompt.trim().ifEmpty { cleanTitle },
+                    scheduledStartMs = scheduledStartMs,
+                    expectedDurationMinutes = expectedDurationMinutes.coerceIn(5, 240),
+                    assignedAgentId = matchedAgent?.id ?: existing.assignedAgentId,
+                    assignedAgentName = matchedAgent?.name ?: existing.assignedAgentName,
+                    resourceLockGroup = lockGroup,
+                    targetUrls = targetUrls,
+                    status = if (existing.status == AutonomousTaskStatus.RUNNING) {
+                        AutonomousTaskStatus.RUNNING
+                    } else {
+                        AutonomousTaskStatus.SCHEDULED
+                    },
+                    timezoneId = IstTime.ZONE_ID_STRING,
+                    updatedAtMs = now
+                )
+            } else {
+                val category = if (lockGroup == TaskResourceLockGroup.SCREEN_BROWSER) {
+                    TaskCategory.CHART_OBSERVATION
+                } else {
+                    TaskCategory.GENERAL
+                }
+                ScheduledTask(
+                    title = cleanTitle,
+                    description = description.trim().ifEmpty { cleanTitle },
+                    goalPrompt = goalPrompt.trim().ifEmpty { cleanTitle },
+                    assignedAgentId = matchedAgent?.id ?: AgentRegistry.ID_RESEARCH,
+                    assignedAgentName = matchedAgent?.name ?: "Research Agent",
+                    category = category,
+                    resourceLockGroup = lockGroup,
+                    scheduledStartMs = scheduledStartMs,
+                    expectedDurationMinutes = expectedDurationMinutes.coerceIn(5, 240),
+                    targetUrls = targetUrls,
+                    timezoneId = IstTime.ZONE_ID_STRING,
+                    createdAtMs = now,
+                    updatedAtMs = now
+                )
+            }
+            persistenceRepo.upsertScheduledTask(updated)
+            if (updated.status == AutonomousTaskStatus.SCHEDULED) {
+                taskScheduler.scheduleTask(updated)
+            }
+            _uiState.update {
+                it.copy(statusNotice = "Saved '${updated.title}' for ${IstTime.formatShort(updated.scheduledStartMs)}.")
+            }
+        }
+    }
+
+    fun runScheduledTaskNow(taskId: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val existing = persistenceRepo.findScheduledTaskById(taskId) ?: return@launch
+            persistenceRepo.upsertScheduledTask(
+                existing.copy(
+                    status = AutonomousTaskStatus.PENDING,
+                    interruptionReason = null,
+                    errorMessage = null,
+                    updatedAtMs = System.currentTimeMillis()
+                )
+            )
+            taskCoordinator.triggerImmediateSweep(specificTaskId = taskId)
+        }
+    }
+
+    fun pauseOrResumeScheduledTask(taskId: String) {
+        val current = _uiState.value.scheduledTasks.firstOrNull { it.id == taskId } ?: return
+        if (current.status == AutonomousTaskStatus.PAUSED) {
+            taskCoordinator.resumeTask(taskId)
+        } else if (!current.status.isTerminal) {
+            taskCoordinator.pauseTask(taskId)
+        }
+    }
+
+    fun cancelScheduledTask(taskId: String) {
+        taskCoordinator.cancelTask(taskId)
+    }
+
+    fun deleteScheduledTask(taskId: String) {
+        taskCoordinator.cancelTask(taskId)
+        viewModelScope.launch(Dispatchers.IO) {
+            persistenceRepo.deleteScheduledTask(taskId)
+        }
+    }
+
+    fun markReturnReportReviewed() {
+        viewModelScope.launch(Dispatchers.IO) {
+            persistenceRepo.markAllCompletedTasksReported()
+            _uiState.update { it.copy(statusNotice = "Marked completed task report as reviewed.") }
+        }
+    }
+
+    fun clearCompletedScheduledTasks() {
+        viewModelScope.launch(Dispatchers.IO) {
+            persistenceRepo.clearCompletedAndCancelledTasks()
+            _uiState.update { it.copy(statusNotice = "Cleared completed and cancelled scheduled tasks.") }
+        }
+    }
+
+    fun exportReportToNotes() {
+        val report = _uiState.value.returnReport ?: return
+        val body = buildString {
+            appendLine("Generated: ${IstTime.formatFull(report.generatedAtMs)}")
+            appendLine("Completed: ${report.completedTasks.size} • In Progress: ${report.inProgressTasks.size} • Pending: ${report.pendingTasks.size} • Interrupted/Failed: ${report.interruptedOrFailedTasks.size}")
+            appendLine()
+            if (report.completedTasks.isNotEmpty()) {
+                appendLine("=== COMPLETED ===")
+                report.completedTasks.forEach { task ->
+                    appendLine("- ${task.title} (${IstTime.formatClock(task.actualEndMs ?: task.updatedAtMs)})")
+                    if (task.resultSummary.isNotBlank()) appendLine("  Summary: ${task.resultSummary}")
+                    task.sourceReferences.forEach { ref -> appendLine("  Source: ${ref.url}") }
+                }
+                appendLine()
+            }
+            if (report.inProgressTasks.isNotEmpty()) {
+                appendLine("=== IN PROGRESS ===")
+                report.inProgressTasks.forEach { task ->
+                    appendLine("- ${task.title} [${task.assignedAgentName}]")
+                }
+                appendLine()
+            }
+            if (report.pendingTasks.isNotEmpty()) {
+                appendLine("=== PENDING / SCHEDULED ===")
+                report.pendingTasks.forEach { task ->
+                    appendLine("- ${task.title} @ ${IstTime.formatShort(task.scheduledStartMs)} (${task.status.label})")
+                }
+                appendLine()
+            }
+            if (report.interruptedOrFailedTasks.isNotEmpty()) {
+                appendLine("=== INTERRUPTED / FAILED ===")
+                report.interruptedOrFailedTasks.forEach { task ->
+                    appendLine("- ${task.title} (${task.status.label}): ${task.errorMessage ?: task.interruptionReason ?: "Needs review"}")
+                }
+            }
+        }
+        saveNote(
+            existingId = "return-report-${IstTime.dateKey(report.generatedAtMs)}",
+            title = "Return Report (${IstTime.formatShort(report.generatedAtMs)})",
+            body = body.trim()
+        )
+        _uiState.update { it.copy(statusNotice = "Saved full IST return report to Notes.") }
+    }
+
     fun confirmPendingReminder(overrideTitle: String? = null, overrideHour24: Int? = null, overrideMinute: Int? = null) {
         val pending = _uiState.value.pendingReminderConfirmation ?: return
         _uiState.update { it.copy(pendingReminderConfirmation = null) }
 
-        val zone = runCatching { ZoneId.of(pending.timezoneId) }.getOrDefault(ZoneId.systemDefault())
+        val zone = IstTime.resolveZone(pending.timezoneId)
         val baseZdt = Instant.ofEpochMilli(pending.scheduledEpochMs).atZone(zone)
         val adjustedZdt = if (overrideHour24 != null && overrideMinute != null) {
             var candidate = ZonedDateTime.of(
@@ -1120,7 +1697,7 @@ class JarvisMainViewModel(application: Application) : AndroidViewModel(applicati
     ) {
         val cleanTitle = title.trim()
         if (cleanTitle.isEmpty()) return
-        val tz = TimeZone.getDefault().id
+        val tz = IstTime.ZONE_ID_STRING
         viewModelScope.launch(Dispatchers.IO) {
             val existing = existingId?.let { persistenceRepo.findReminderById(it) }
             val draft = if (existing != null) {
@@ -1232,6 +1809,7 @@ class JarvisMainViewModel(application: Application) : AndroidViewModel(applicati
 
     override fun onCleared() {
         activeTurnJob?.cancel()
+        networkMonitor.unregister()
         overlayController.hideAndDisable()
         agentOrchestrator.release()
         voiceCoordinator.release()

@@ -164,3 +164,139 @@ interface ExecutionHistoryDao {
     @Query("DELETE FROM execution_history")
     suspend fun deleteAll()
 }
+
+@Dao
+interface ScheduledTaskDao {
+    @Query("SELECT * FROM scheduled_tasks ORDER BY scheduledStartMs ASC")
+    fun observeAllTasks(): Flow<List<ScheduledTaskEntity>>
+
+    @Query("SELECT * FROM task_subtasks ORDER BY orderIndex ASC")
+    fun observeAllSubtasks(): Flow<List<TaskSubtaskEntity>>
+
+    @Query("SELECT * FROM scheduled_tasks ORDER BY scheduledStartMs ASC")
+    suspend fun getAllTasks(): List<ScheduledTaskEntity>
+
+    @Query("SELECT * FROM task_subtasks WHERE taskId = :taskId ORDER BY orderIndex ASC")
+    suspend fun getSubtasksForTask(taskId: String): List<TaskSubtaskEntity>
+
+    @Query("SELECT * FROM task_subtasks ORDER BY orderIndex ASC")
+    suspend fun getAllSubtasks(): List<TaskSubtaskEntity>
+
+    @Query("SELECT * FROM scheduled_tasks WHERE id = :taskId LIMIT 1")
+    suspend fun findTaskById(taskId: String): ScheduledTaskEntity?
+
+    @Query("SELECT * FROM scheduled_tasks WHERE status IN (:statuses) ORDER BY scheduledStartMs ASC")
+    suspend fun getTasksByStatuses(statuses: List<String>): List<ScheduledTaskEntity>
+
+    @Query(
+        "SELECT * FROM scheduled_tasks WHERE title LIKE '%' || :query || '%' OR description LIKE '%' || :query || '%' OR resultSummary LIKE '%' || :query || '%' OR assignedAgentName LIKE '%' || :query || '%' ORDER BY scheduledStartMs ASC"
+    )
+    suspend fun searchTasks(query: String): List<ScheduledTaskEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertTask(entity: ScheduledTaskEntity)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertTasks(entities: List<ScheduledTaskEntity>)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertSubtasks(entities: List<TaskSubtaskEntity>)
+
+    @Query("DELETE FROM task_subtasks WHERE taskId = :taskId")
+    suspend fun deleteSubtasksForTask(taskId: String)
+
+    @Query("DELETE FROM scheduled_tasks WHERE id = :taskId")
+    suspend fun deleteTaskById(taskId: String)
+
+    @Query("UPDATE scheduled_tasks SET reportedToUser = 1, updatedAtMs = :nowMs WHERE status = 'COMPLETED' AND reportedToUser = 0")
+    suspend fun markAllCompletedReported(nowMs: Long)
+
+    @Query("DELETE FROM scheduled_tasks WHERE status IN ('COMPLETED', 'CANCELLED')")
+    suspend fun clearCompletedAndCancelled()
+
+    @Transaction
+    suspend fun upsertTaskWithSubtasks(task: ScheduledTaskEntity, subtasks: List<TaskSubtaskEntity>) {
+        upsertTask(task)
+        deleteSubtasksForTask(task.id)
+        if (subtasks.isNotEmpty()) {
+            upsertSubtasks(subtasks)
+        }
+    }
+}
+
+@Dao
+interface BrowserResearchHistoryDao {
+    @Query("SELECT * FROM browser_research_history ORDER BY observedAtMs DESC LIMIT :limit")
+    fun observeRecent(limit: Int = 200): Flow<List<BrowserResearchHistoryEntity>>
+
+    @Query("SELECT * FROM browser_research_history ORDER BY observedAtMs DESC LIMIT :limit")
+    suspend fun getRecent(limit: Int = 200): List<BrowserResearchHistoryEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insert(entity: BrowserResearchHistoryEntity)
+
+    @Query("DELETE FROM browser_research_history")
+    suspend fun deleteAll()
+}
+
+@Dao
+interface CapturedKnowledgeDao {
+    @Query("SELECT * FROM captured_knowledge ORDER BY observedAtMs DESC LIMIT :limit")
+    fun observeAll(limit: Int = 300): Flow<List<CapturedKnowledgeEntity>>
+
+    @Query("SELECT * FROM captured_knowledge ORDER BY observedAtMs DESC LIMIT :limit")
+    suspend fun getAll(limit: Int = 300): List<CapturedKnowledgeEntity>
+
+    @Query("SELECT * FROM captured_knowledge WHERE id = :id LIMIT 1")
+    suspend fun findById(id: String): CapturedKnowledgeEntity?
+
+    @Query("SELECT * FROM captured_knowledge WHERE contentHash = :hash LIMIT 1")
+    suspend fun findByHash(hash: String): CapturedKnowledgeEntity?
+
+    @Query("SELECT * FROM captured_knowledge WHERE sourceUrl != '' AND LOWER(sourceUrl) = LOWER(:url) LIMIT 1")
+    suspend fun findByUrl(url: String): CapturedKnowledgeEntity?
+
+    @Query(
+        "SELECT * FROM captured_knowledge WHERE title LIKE '%' || :query || '%' OR summary LIKE '%' || :query || '%' OR topic LIKE '%' || :query || '%' OR sourceApp LIKE '%' || :query || '%' ORDER BY observedAtMs DESC"
+    )
+    suspend fun search(query: String): List<CapturedKnowledgeEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(entity: CapturedKnowledgeEntity)
+
+    @Query("DELETE FROM captured_knowledge WHERE id = :id")
+    suspend fun deleteById(id: String)
+
+    @Query("DELETE FROM captured_knowledge")
+    suspend fun deleteAll()
+}
+
+@Dao
+interface WhatsAppWatchRuleDao {
+    @Query("SELECT * FROM whatsapp_watch_rules ORDER BY updatedAtMs DESC")
+    fun observeAll(): Flow<List<WhatsAppWatchRuleEntity>>
+
+    @Query("SELECT * FROM whatsapp_watch_rules ORDER BY updatedAtMs DESC")
+    suspend fun getAll(): List<WhatsAppWatchRuleEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(entity: WhatsAppWatchRuleEntity)
+
+    @Query("DELETE FROM whatsapp_watch_rules WHERE id = :id")
+    suspend fun deleteById(id: String)
+}
+
+@Dao
+interface WhatsAppActionLogDao {
+    @Query("SELECT * FROM whatsapp_action_logs ORDER BY observedAtMs DESC LIMIT :limit")
+    fun observeRecent(limit: Int = 120): Flow<List<WhatsAppActionLogEntity>>
+
+    @Query("SELECT * FROM whatsapp_action_logs ORDER BY observedAtMs DESC LIMIT :limit")
+    suspend fun getRecent(limit: Int = 120): List<WhatsAppActionLogEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insert(entity: WhatsAppActionLogEntity)
+
+    @Query("DELETE FROM whatsapp_action_logs")
+    suspend fun deleteAll()
+}

@@ -18,10 +18,12 @@ import java.util.UUID
  * capabilities, and enable/disable state locally.
  */
 class AgentRegistry(
-    private val storageFile: File
+    private val storageFile: File,
+    private val includeAutonomousSpecialists: Boolean = false
 ) {
     constructor(context: Context) : this(
-        storageFile = File(File(context.applicationContext.filesDir, "agents").apply { mkdirs() }, "registry.json")
+        storageFile = File(File(context.applicationContext.filesDir, "agents").apply { mkdirs() }, "registry.json"),
+        includeAutonomousSpecialists = true
     )
 
     private val lock = Any()
@@ -127,6 +129,27 @@ class AgentRegistry(
 
         // 2. Explicit command intent routing to built-in specialists
         return when {
+            lower.contains("tradingview") ||
+                lower.contains("observe chart") ||
+                lower.contains("chart structure") ->
+                enabledAgents.firstOrNull { it.id == ID_CHART_OBSERVER }
+                    ?: enabledAgents.firstOrNull { it.id == ID_BROWSER }
+
+            lower.contains("ai news") ||
+                (lower.contains("latest") && lower.contains("ai")) ->
+                enabledAgents.firstOrNull { it.id == ID_AI_NEWS }
+                    ?: enabledAgents.firstOrNull { it.id == ID_RESEARCH }
+
+            lower.contains("market movement") ||
+                lower.contains("market trend") ||
+                lower.contains("market research") ->
+                enabledAgents.firstOrNull { it.id == ID_MARKET_RESEARCH }
+                    ?: enabledAgents.firstOrNull { it.id == ID_RESEARCH }
+
+            lower.contains("generate report") ||
+                lower.contains("completion report") ->
+                enabledAgents.firstOrNull { it.id == ID_REPORT_GENERATOR }
+
             lower.startsWith("research ") ||
                 lower.contains("research online") ||
                 lower.contains("research the ") ||
@@ -143,11 +166,28 @@ class AgentRegistry(
                 lower.contains("read webpage ") ->
                 enabledAgents.firstOrNull { it.id == ID_BROWSER }
 
+            lower.contains("whatsapp watch") ||
+                lower.contains("watch whatsapp") ||
+                lower.contains("tuition message") ->
+                enabledAgents.firstOrNull { it.id == ID_WHATSAPP_AWARENESS }
+                    ?: enabledAgents.firstOrNull { it.id == ID_WHATSAPP }
+
             lower.contains("whatsapp") ->
                 enabledAgents.firstOrNull { it.id == ID_WHATSAPP }
 
+            lower.contains("instagram reel") ||
+                lower.contains("reels") ->
+                enabledAgents.firstOrNull { it.id == ID_INSTAGRAM_RESEARCH }
+                    ?: enabledAgents.firstOrNull { it.id == ID_INSTAGRAM }
+
             lower.contains("instagram") ->
                 enabledAgents.firstOrNull { it.id == ID_INSTAGRAM }
+
+            lower.contains("cross-app") ||
+                lower.contains("captured knowledge") ||
+                lower.contains("corroborate") ->
+                enabledAgents.firstOrNull { it.id == ID_KNOWLEDGE_CURATOR }
+                    ?: enabledAgents.firstOrNull { it.id == ID_RESEARCH }
 
             lower.startsWith("remind me") ||
                 lower.contains("set a reminder") ||
@@ -180,7 +220,11 @@ class AgentRegistry(
     }
 
     private fun loadOrSeed(): List<AgentDefinition> {
-        val defaults = defaultBuiltInAgents()
+        val defaults = if (includeAutonomousSpecialists) {
+            defaultBuiltInAgents() + autonomousSpecialistAgents()
+        } else {
+            defaultBuiltInAgents()
+        }
         if (!storageFile.exists()) {
             persistLocked(defaults)
             return defaults
@@ -221,6 +265,117 @@ class AgentRegistry(
         const val ID_PHONE_OPERATOR = "agent-phone-operator"
         const val ID_BROWSER = "agent-browser"
         const val ID_FILES = "agent-files"
+        const val ID_MARKET_RESEARCH = "agent-market-research"
+        const val ID_CHART_OBSERVER = "agent-chart-observer"
+        const val ID_AI_NEWS = "agent-ai-news"
+        const val ID_DATA_COLLECTOR = "agent-data-collector"
+        const val ID_REPORT_GENERATOR = "agent-report-generator"
+        const val ID_TASK_MONITOR = "agent-task-monitor"
+        const val ID_INSTAGRAM_RESEARCH = "agent-instagram-research"
+        const val ID_WHATSAPP_AWARENESS = "agent-whatsapp-awareness"
+        const val ID_KNOWLEDGE_CURATOR = "agent-knowledge-curator"
+
+        fun autonomousSpecialistAgents(): List<AgentDefinition> = listOf(
+            AgentDefinition(
+                id = ID_MARKET_RESEARCH,
+                name = "Market Research Agent",
+                description = "Performs educational global and Indian market movement & macroeconomic research with verified public sources.",
+                systemInstructions = "Collect factual public market updates, sector drivers, and index context with exact URLs. Educational analysis only: NEVER issue buy/sell recommendations or execute trades.",
+                allowedTools = setOf(ToolId.WEB_RESEARCH, ToolId.BROWSER_NAV, ToolId.NOTES_MEMORY, ToolId.KNOWLEDGE_CAPTURE),
+                requiredCapabilities = setOf(ModelCapability.CHAT, ModelCapability.TOOL_CALLING),
+                requireSensitiveApproval = false,
+                isBuiltIn = true,
+                enabled = true
+            ),
+            AgentDefinition(
+                id = ID_CHART_OBSERVER,
+                name = "Chart Observation Agent",
+                description = "Observes user-selected TradingView charts & documents educational concepts (support/resistance, trendlines, volume, liquidity).",
+                systemInstructions = "Observe user-selected TradingView chart pages or active screen OCR/UI content to explain technical concepts strictly for education. NEVER tap brokerage buy/sell/order buttons or give financial entry/exit instructions.",
+                allowedTools = setOf(ToolId.BROWSER_NAV, ToolId.WEB_RESEARCH, ToolId.ACCESSIBILITY_UI, ToolId.SCREEN_OCR, ToolId.INTENT_LAUNCHER, ToolId.NOTES_MEMORY, ToolId.KNOWLEDGE_CAPTURE),
+                requiredCapabilities = setOf(ModelCapability.CHAT, ModelCapability.TOOL_CALLING),
+                requireSensitiveApproval = true,
+                isBuiltIn = true,
+                enabled = true
+            ),
+            AgentDefinition(
+                id = ID_AI_NEWS,
+                name = "AI News Research Agent",
+                description = "Tracks breaking AI announcements, models, research papers, and developer updates with cited URLs.",
+                systemInstructions = "Search public sources for verified AI news, separate facts with URLs from synthesis, and avoid unverified hype.",
+                allowedTools = setOf(ToolId.WEB_RESEARCH, ToolId.BROWSER_NAV, ToolId.NOTES_MEMORY, ToolId.KNOWLEDGE_CAPTURE),
+                requiredCapabilities = setOf(ModelCapability.CHAT, ModelCapability.TOOL_CALLING),
+                requireSensitiveApproval = false,
+                isBuiltIn = true,
+                enabled = true
+            ),
+            AgentDefinition(
+                id = ID_DATA_COLLECTOR,
+                name = "Data Collection Agent",
+                description = "Gathers and structures multi-source facts into persistent notes and workspace summaries.",
+                systemInstructions = "Collect structured facts from verified sources, organize cleanly with timestamps, and save notes cleanly.",
+                allowedTools = setOf(ToolId.WEB_RESEARCH, ToolId.BROWSER_NAV, ToolId.NOTES_MEMORY, ToolId.FILE_MANAGER, ToolId.KNOWLEDGE_CAPTURE),
+                requiredCapabilities = setOf(ModelCapability.CHAT, ModelCapability.TOOL_CALLING),
+                requireSensitiveApproval = false,
+                isBuiltIn = true,
+                enabled = true
+            ),
+            AgentDefinition(
+                id = ID_INSTAGRAM_RESEARCH,
+                name = "Instagram Reels Research Agent",
+                description = "Inspects educational Instagram Reels on assigned topics within strict user-authorized bounds, expanding captions and filtering promo fluff.",
+                systemInstructions = "Operate strictly within user-authorized Instagram limits, expand captions, evaluate educational substance honestly, separate facts vs opinion, and report platform restrictions accurately.",
+                allowedTools = setOf(ToolId.INSTAGRAM_FLOW, ToolId.ACCESSIBILITY_UI, ToolId.SCREEN_OCR, ToolId.KNOWLEDGE_CAPTURE, ToolId.NOTES_MEMORY),
+                requiredCapabilities = setOf(ModelCapability.CHAT, ModelCapability.TOOL_CALLING),
+                requireSensitiveApproval = true,
+                isBuiltIn = true,
+                enabled = true
+            ),
+            AgentDefinition(
+                id = ID_WHATSAPP_AWARENESS,
+                name = "WhatsApp Awareness Agent",
+                description = "Monitors permitted WhatsApp notifications for study/follow-up messages, captures notes, prepares drafts, and honors explicit auto-reply rules.",
+                systemInstructions = "Watch only permitted notifications, capture structured study/homework follow-ups, prepare drafts, and never auto-send unless the user explicitly enabled an approved auto-reply rule.",
+                allowedTools = setOf(ToolId.NOTIFICATIONS, ToolId.WHATSAPP_FLOW, ToolId.KNOWLEDGE_CAPTURE, ToolId.NOTES_MEMORY),
+                requiredCapabilities = setOf(ModelCapability.CHAT, ModelCapability.TOOL_CALLING),
+                requireSensitiveApproval = true,
+                isBuiltIn = true,
+                enabled = true
+            ),
+            AgentDefinition(
+                id = ID_KNOWLEDGE_CURATOR,
+                name = "Cross-App Knowledge Curator",
+                description = "Links and synthesizes verified findings across Chrome, Instagram Reels, WhatsApp, and public research sources.",
+                systemInstructions = "Compare multi-app findings on matching topics, link verified URLs/timestamps cleanly, and highlight conflicting or unverified claims.",
+                allowedTools = setOf(ToolId.KNOWLEDGE_CAPTURE, ToolId.NOTES_MEMORY, ToolId.WEB_RESEARCH, ToolId.BROWSER_NAV),
+                requiredCapabilities = setOf(ModelCapability.CHAT, ModelCapability.TOOL_CALLING),
+                requireSensitiveApproval = false,
+                isBuiltIn = true,
+                enabled = true
+            ),
+            AgentDefinition(
+                id = ID_REPORT_GENERATOR,
+                name = "Report Generation Agent",
+                description = "Compiles completed, active, pending, and interrupted autonomous task outcomes into structured IST briefings.",
+                systemInstructions = "Synthesize verified task results, clickable source references, IST timestamps, and honest incomplete/failure details.",
+                allowedTools = setOf(ToolId.NOTES_MEMORY, ToolId.FILE_MANAGER, ToolId.KNOWLEDGE_CAPTURE),
+                requiredCapabilities = setOf(ModelCapability.CHAT, ModelCapability.REASONING),
+                requireSensitiveApproval = false,
+                isBuiltIn = true,
+                enabled = true
+            ),
+            AgentDefinition(
+                id = ID_TASK_MONITOR,
+                name = "Task Monitoring Agent",
+                description = "Monitors autonomous task schedules, dependency readiness, overrun continuation, and recovery health.",
+                systemInstructions = "Verify task checkpoints, report interruptions/network waits honestly, and create reminder follow-ups if requested.",
+                allowedTools = setOf(ToolId.NOTES_MEMORY, ToolId.REMINDER_SCHEDULER),
+                requiredCapabilities = setOf(ModelCapability.CHAT),
+                requireSensitiveApproval = false,
+                isBuiltIn = true,
+                enabled = true
+            )
+        )
 
         fun defaultBuiltInAgents(): List<AgentDefinition> = listOf(
             AgentDefinition(

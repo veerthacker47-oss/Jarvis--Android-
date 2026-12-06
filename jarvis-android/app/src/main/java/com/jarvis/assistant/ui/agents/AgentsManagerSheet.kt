@@ -14,12 +14,17 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.DeleteOutline
@@ -67,7 +72,8 @@ fun AgentsManagerSheet(
     ) -> Unit,
     onDeleteAgent: (String) -> Unit,
     onDispatchTask: (agentId: String, goal: String) -> Unit,
-    onClose: () -> Unit
+    onClose: () -> Unit,
+    listState: LazyListState = rememberLazyListState()
 ) {
     var editingAgent by remember { mutableStateOf<AgentDefinition?>(null) }
     var showCreateDialog by remember { mutableStateOf(false) }
@@ -81,23 +87,21 @@ fun AgentsManagerSheet(
     ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
+            verticalAlignment = Alignment.CenterVertically
         ) {
-            Column {
+            IconButton(onClick = onClose, modifier = Modifier.size(40.dp)) {
+                Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = "Back", tint = JarvisColors.PureWhite)
+            }
+            Spacer(modifier = Modifier.width(6.dp))
+            Column(modifier = Modifier.weight(1f)) {
                 Text("INDEPENDENT AGENTS", style = MaterialTheme.typography.labelMedium, color = JarvisColors.AccentIce)
                 Text("Agent Ecosystem & Permissions", style = MaterialTheme.typography.headlineSmall, color = JarvisColors.TextPrimary)
             }
-            Row {
-                IconButton(onClick = {
-                    editingAgent = null
-                    showCreateDialog = true
-                }) {
-                    Icon(Icons.Outlined.Add, contentDescription = "Create Custom Agent", tint = JarvisColors.PureWhite)
-                }
-                IconButton(onClick = onClose) {
-                    Icon(Icons.Outlined.Close, contentDescription = "Close", tint = JarvisColors.TextSecondary)
-                }
+            IconButton(onClick = {
+                editingAgent = null
+                showCreateDialog = true
+            }) {
+                Icon(Icons.Outlined.Add, contentDescription = "Create Custom Agent", tint = JarvisColors.PureWhite)
             }
         }
 
@@ -110,6 +114,7 @@ fun AgentsManagerSheet(
         HorizontalDivider(color = JarvisColors.Hairline, modifier = Modifier.padding(vertical = 10.dp))
 
         LazyColumn(
+            state = listState,
             modifier = Modifier.weight(1f),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
@@ -254,10 +259,20 @@ private fun AgentEditorDialog(
         onDismissRequest = onDismiss,
         containerColor = JarvisColors.SurfaceElevated,
         title = {
-            Text(
-                text = if (initial == null) "Create Independent Agent" else "Edit ${initial.name}",
-                color = JarvisColors.TextPrimary
-            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Text(
+                    text = if (initial == null) "Create Independent Agent" else "Edit ${initial.name}",
+                    color = JarvisColors.TextPrimary,
+                    modifier = Modifier.weight(1f)
+                )
+                IconButton(onClick = onDismiss, modifier = Modifier.size(32.dp)) {
+                    Icon(Icons.Outlined.Close, contentDescription = "Close", tint = JarvisColors.TextSecondary)
+                }
+            }
         },
         text = {
             Column(
@@ -394,7 +409,22 @@ private fun DispatchAgentTaskDialog(
     AlertDialog(
         onDismissRequest = onDismiss,
         containerColor = JarvisColors.SurfaceElevated,
-        title = { Text("Assign Task to ${agent.name}", color = JarvisColors.TextPrimary) },
+        title = {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Text(
+                    text = "Assign Task to ${agent.name}",
+                    color = JarvisColors.TextPrimary,
+                    modifier = Modifier.weight(1f)
+                )
+                IconButton(onClick = onDismiss, modifier = Modifier.size(32.dp)) {
+                    Icon(Icons.Outlined.Close, contentDescription = "Close", tint = JarvisColors.TextSecondary)
+                }
+            }
+        },
         text = {
             OutlinedTextField(
                 value = goal,

@@ -173,6 +173,20 @@ class ScreenUnderstandingEngine(
             }
         }
 
+        val headings = treeSnapshot?.extractHeadings().orEmpty()
+        val expandables = treeSnapshot?.extractExpandableControls().orEmpty()
+        val actionable = treeSnapshot?.nodes
+            ?.filter { !it.isPasswordMasked && (it.clickable || it.editable) }
+            ?.map { it.displayLabel() }
+            ?.filter { it.isNotBlank() }
+            ?.distinct()
+            .orEmpty()
+
+        val ocrUrls = URL_REGEX.findAll(ocrText)
+            .map { it.value.trimEnd('.', ',', ';', ')') }
+            .toList()
+        val detectedUrls = (treeSnapshot?.extractDetectedUrls().orEmpty() + ocrUrls).distinct()
+
         val combined = buildString {
             if (uiSummary.isNotBlank()) {
                 appendLine("=== ACCESSIBILITY UI SUMMARY ===")
@@ -184,9 +198,17 @@ class ScreenUnderstandingEngine(
             }
         }.trim()
 
-        val explanation = if (!explainPrompt.isNullOrBlank() && combined.isNotBlank()) {
-            askAiToExplain(explainPrompt, combined)
-        } else null
+        val authReason = DeviceSecurityGuard.containsRestrictedAuthOrChallenge(combined)
+        val explanation = when {
+            authReason != null -> {
+                limitations.add("Protected authentication/challenge screen detected ($authReason); AI explanation skipped.")
+                null
+            }
+            !explainPrompt.isNullOrBlank() && combined.isNotBlank() -> {
+                askAiToExplain(explainPrompt, combined)
+            }
+            else -> null
+        }
 
         ScreenUnderstandingResult(
             success = combined.isNotBlank(),
@@ -195,7 +217,11 @@ class ScreenUnderstandingEngine(
             extractedText = ocrText,
             uiSummary = uiSummary,
             explanation = explanation,
-            limitations = limitations
+            limitations = limitations,
+            headings = headings,
+            expandableLabels = expandables,
+            detectedUrls = detectedUrls,
+            actionableLabels = actionable
         )
     }
 
@@ -218,5 +244,9 @@ class ScreenUnderstandingEngine(
             is ProviderRouter.RoutingOutcome.Success -> DeviceSecurityGuard.redactSensitiveText(res.response.text)
             is ProviderRouter.RoutingOutcome.Failure -> null
         }
+    }
+
+    companion object {
+        private val URL_REGEX = Regex("""https?://[^\s<>"'\)]+""")
     }
 }

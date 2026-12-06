@@ -23,6 +23,151 @@ object JarvisDatabaseMigrations {
             db.execSQL("ALTER TABLE execution_history ADD COLUMN resultDetails TEXT NOT NULL DEFAULT ''")
         }
     }
+
+    /**
+     * Non-destructive schema migration from v2 to v3 adding persistent autonomous task plans,
+     * subtasks/checkpoints, and verified browser/research observation history.
+     */
+    val MIGRATION_2_3: Migration = object : Migration(2, 3) {
+        override fun migrate(db: SupportSQLiteDatabase) {
+            db.execSQL(
+                """
+                CREATE TABLE IF NOT EXISTS scheduled_tasks (
+                    id TEXT NOT NULL PRIMARY KEY,
+                    planId TEXT NOT NULL,
+                    title TEXT NOT NULL,
+                    description TEXT NOT NULL,
+                    goalPrompt TEXT NOT NULL,
+                    assignedAgentId TEXT NOT NULL,
+                    assignedAgentName TEXT NOT NULL,
+                    category TEXT NOT NULL DEFAULT 'GENERAL',
+                    resourceLockGroup TEXT NOT NULL DEFAULT 'NONE',
+                    scheduledStartMs INTEGER NOT NULL,
+                    expectedDurationMinutes INTEGER NOT NULL DEFAULT 15,
+                    actualStartMs INTEGER,
+                    actualEndMs INTEGER,
+                    status TEXT NOT NULL DEFAULT 'SCHEDULED',
+                    continueBeyondExpectedWindow INTEGER NOT NULL DEFAULT 1,
+                    dependsOnTaskIdsJson TEXT NOT NULL DEFAULT '[]',
+                    targetUrlsJson TEXT NOT NULL DEFAULT '[]',
+                    resultSummary TEXT NOT NULL DEFAULT '',
+                    resultDetails TEXT NOT NULL DEFAULT '',
+                    sourceReferencesJson TEXT NOT NULL DEFAULT '[]',
+                    interruptionReason TEXT,
+                    errorMessage TEXT,
+                    retryCount INTEGER NOT NULL DEFAULT 0,
+                    reportedToUser INTEGER NOT NULL DEFAULT 0,
+                    timezoneId TEXT NOT NULL DEFAULT 'Asia/Kolkata',
+                    createdAtMs INTEGER NOT NULL DEFAULT 0,
+                    updatedAtMs INTEGER NOT NULL DEFAULT 0
+                )
+                """.trimIndent()
+            )
+            db.execSQL("CREATE INDEX IF NOT EXISTS index_scheduled_tasks_scheduledStartMs ON scheduled_tasks (scheduledStartMs)")
+            db.execSQL("CREATE INDEX IF NOT EXISTS index_scheduled_tasks_planId ON scheduled_tasks (planId)")
+            db.execSQL("CREATE INDEX IF NOT EXISTS index_scheduled_tasks_status ON scheduled_tasks (status)")
+
+            db.execSQL(
+                """
+                CREATE TABLE IF NOT EXISTS task_subtasks (
+                    id TEXT NOT NULL PRIMARY KEY,
+                    taskId TEXT NOT NULL,
+                    orderIndex INTEGER NOT NULL,
+                    title TEXT NOT NULL,
+                    status TEXT NOT NULL DEFAULT 'PENDING',
+                    outputNote TEXT NOT NULL DEFAULT '',
+                    updatedAtMs INTEGER NOT NULL DEFAULT 0,
+                    FOREIGN KEY(taskId) REFERENCES scheduled_tasks(id) ON UPDATE NO ACTION ON DELETE CASCADE
+                )
+                """.trimIndent()
+            )
+            db.execSQL("CREATE INDEX IF NOT EXISTS index_task_subtasks_taskId_orderIndex ON task_subtasks (taskId, orderIndex)")
+
+            db.execSQL(
+                """
+                CREATE TABLE IF NOT EXISTS browser_research_history (
+                    id TEXT NOT NULL PRIMARY KEY,
+                    taskId TEXT,
+                    agentName TEXT NOT NULL,
+                    url TEXT NOT NULL,
+                    pageTitle TEXT NOT NULL,
+                    extractedFacts TEXT NOT NULL,
+                    observedAtMs INTEGER NOT NULL
+                )
+                """.trimIndent()
+            )
+            db.execSQL("CREATE INDEX IF NOT EXISTS index_browser_research_history_observedAtMs ON browser_research_history (observedAtMs)")
+        }
+    }
+
+    /**
+     * Non-destructive schema migration from v3 to v4 adding automatic captured knowledge,
+     * cross-app clustering metadata, WhatsApp watch rules, and WhatsApp action outcome logs.
+     */
+    val MIGRATION_3_4: Migration = object : Migration(3, 4) {
+        override fun migrate(db: SupportSQLiteDatabase) {
+            db.execSQL(
+                """
+                CREATE TABLE IF NOT EXISTS captured_knowledge (
+                    id TEXT NOT NULL PRIMARY KEY,
+                    title TEXT NOT NULL,
+                    summary TEXT NOT NULL,
+                    topic TEXT NOT NULL,
+                    sourceType TEXT NOT NULL,
+                    sourceApp TEXT NOT NULL,
+                    sourceUrl TEXT NOT NULL DEFAULT '',
+                    observedAtMs INTEGER NOT NULL,
+                    linkedTaskId TEXT,
+                    linkedTaskTitle TEXT,
+                    verificationStatus TEXT NOT NULL,
+                    confidenceScore REAL NOT NULL,
+                    contentHash TEXT NOT NULL,
+                    crossAppGroupId TEXT,
+                    evidenceClassification TEXT NOT NULL DEFAULT '',
+                    updatedAtMs INTEGER NOT NULL
+                )
+                """.trimIndent()
+            )
+            db.execSQL("CREATE INDEX IF NOT EXISTS index_captured_knowledge_observedAtMs ON captured_knowledge (observedAtMs)")
+            db.execSQL("CREATE INDEX IF NOT EXISTS index_captured_knowledge_topic ON captured_knowledge (topic)")
+            db.execSQL("CREATE INDEX IF NOT EXISTS index_captured_knowledge_contentHash ON captured_knowledge (contentHash)")
+            db.execSQL("CREATE INDEX IF NOT EXISTS index_captured_knowledge_crossAppGroupId ON captured_knowledge (crossAppGroupId)")
+
+            db.execSQL(
+                """
+                CREATE TABLE IF NOT EXISTS whatsapp_watch_rules (
+                    id TEXT NOT NULL PRIMARY KEY,
+                    name TEXT NOT NULL,
+                    contactOrGroupFilter TEXT NOT NULL DEFAULT '',
+                    topicKeywordsJson TEXT NOT NULL DEFAULT '[]',
+                    replyTemplate TEXT NOT NULL,
+                    autoSendApproved INTEGER NOT NULL DEFAULT 0,
+                    captureNotesAutomatically INTEGER NOT NULL DEFAULT 1,
+                    enabled INTEGER NOT NULL DEFAULT 1,
+                    updatedAtMs INTEGER NOT NULL DEFAULT 0
+                )
+                """.trimIndent()
+            )
+            db.execSQL("CREATE INDEX IF NOT EXISTS index_whatsapp_watch_rules_updatedAtMs ON whatsapp_watch_rules (updatedAtMs)")
+
+            db.execSQL(
+                """
+                CREATE TABLE IF NOT EXISTS whatsapp_action_logs (
+                    id TEXT NOT NULL PRIMARY KEY,
+                    senderOrGroup TEXT NOT NULL,
+                    messagePreview TEXT NOT NULL,
+                    matchedRuleId TEXT,
+                    matchedRuleName TEXT,
+                    draftedReply TEXT NOT NULL DEFAULT '',
+                    outcomeStatus TEXT NOT NULL,
+                    outcomeNote TEXT NOT NULL,
+                    observedAtMs INTEGER NOT NULL
+                )
+                """.trimIndent()
+            )
+            db.execSQL("CREATE INDEX IF NOT EXISTS index_whatsapp_action_logs_observedAtMs ON whatsapp_action_logs (observedAtMs)")
+        }
+    }
 }
 
 @Database(
@@ -32,9 +177,15 @@ object JarvisDatabaseMigrations {
         MemoryEntity::class,
         NoteEntity::class,
         ReminderEntity::class,
-        ExecutionHistoryEntity::class
+        ExecutionHistoryEntity::class,
+        ScheduledTaskEntity::class,
+        TaskSubtaskEntity::class,
+        BrowserResearchHistoryEntity::class,
+        CapturedKnowledgeEntity::class,
+        WhatsAppWatchRuleEntity::class,
+        WhatsAppActionLogEntity::class
     ],
-    version = 2,
+    version = 4,
     exportSchema = true
 )
 abstract class JarvisDatabase : RoomDatabase() {
@@ -43,6 +194,11 @@ abstract class JarvisDatabase : RoomDatabase() {
     abstract fun noteDao(): NoteDao
     abstract fun reminderDao(): ReminderDao
     abstract fun executionHistoryDao(): ExecutionHistoryDao
+    abstract fun scheduledTaskDao(): ScheduledTaskDao
+    abstract fun browserResearchHistoryDao(): BrowserResearchHistoryDao
+    abstract fun capturedKnowledgeDao(): CapturedKnowledgeDao
+    abstract fun whatsAppWatchRuleDao(): WhatsAppWatchRuleDao
+    abstract fun whatsAppActionLogDao(): WhatsAppActionLogDao
 
     companion object {
         const val DATABASE_NAME = "jarvis_assistant.db"
@@ -57,7 +213,11 @@ abstract class JarvisDatabase : RoomDatabase() {
                     JarvisDatabase::class.java,
                     DATABASE_NAME
                 )
-                    .addMigrations(JarvisDatabaseMigrations.MIGRATION_1_2)
+                    .addMigrations(
+                        JarvisDatabaseMigrations.MIGRATION_1_2,
+                        JarvisDatabaseMigrations.MIGRATION_2_3,
+                        JarvisDatabaseMigrations.MIGRATION_3_4
+                    )
                     .build()
                     .also { instance = it }
             }

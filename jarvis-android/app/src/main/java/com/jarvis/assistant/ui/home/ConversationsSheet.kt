@@ -6,15 +6,20 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.outlined.Add
-import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -43,7 +48,8 @@ fun ConversationsSheet(
     onSelect: (String) -> Unit,
     onDelete: (String) -> Unit,
     onNewConversation: () -> Unit,
-    onClose: () -> Unit
+    onClose: () -> Unit,
+    listState: LazyListState = rememberLazyListState()
 ) {
     var searchQuery by remember { mutableStateOf("") }
     val filtered = remember(conversations, searchQuery) {
@@ -63,21 +69,19 @@ fun ConversationsSheet(
     ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
+            verticalAlignment = Alignment.CenterVertically
         ) {
-            Column {
+            IconButton(onClick = onClose, modifier = Modifier.size(40.dp)) {
+                Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = "Back", tint = JarvisColors.PureWhite)
+            }
+            Spacer(modifier = Modifier.width(6.dp))
+            Column(modifier = Modifier.weight(1f)) {
                 Text("CONVERSATION HISTORY", style = MaterialTheme.typography.labelMedium, color = JarvisColors.AccentIce)
                 Text("Sessions & Context", style = MaterialTheme.typography.headlineSmall, color = JarvisColors.TextPrimary)
             }
-            Row {
-                OutlinedButton(onClick = onNewConversation) {
-                    Icon(Icons.Outlined.Add, contentDescription = null, tint = JarvisColors.PureWhite)
-                    Text(" New", color = JarvisColors.PureWhite)
-                }
-                IconButton(onClick = onClose) {
-                    Icon(Icons.Outlined.Close, contentDescription = "Close", tint = JarvisColors.TextSecondary)
-                }
+            OutlinedButton(onClick = onNewConversation) {
+                Icon(Icons.Outlined.Add, contentDescription = null, tint = JarvisColors.PureWhite)
+                Text(" New", color = JarvisColors.PureWhite)
             }
         }
 
@@ -102,6 +106,7 @@ fun ConversationsSheet(
         HorizontalDivider(color = JarvisColors.Hairline, modifier = Modifier.padding(vertical = 10.dp))
 
         LazyColumn(
+            state = listState,
             modifier = Modifier.weight(1f),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {

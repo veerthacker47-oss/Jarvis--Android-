@@ -36,6 +36,13 @@ interface PlatformAutomationOps {
     suspend fun tapCoordinates(x: Float, y: Float): AccessibilityActionOutcome
     suspend fun typeText(targetQuery: String?, text: String): AccessibilityActionOutcome
     suspend fun scroll(direction: String): AccessibilityActionOutcome
+    suspend fun expandContent(targetQuery: String? = null): AccessibilityActionOutcome =
+        AccessibilityActionOutcome(false, "Content expansion not implemented in this platform bridge.")
+    suspend fun readAndScroll(
+        maxScrolls: Int = 3,
+        expandFirst: Boolean = true,
+        direction: String = "down"
+    ): AccessibilityActionOutcome = scroll(direction)
     suspend fun globalNavigation(action: String): AccessibilityActionOutcome
     suspend fun understandScreen(includeOcr: Boolean, imageUri: String?, explainPrompt: String?): ScreenUnderstandingResult
     fun isNotificationAccessGranted(): Boolean
@@ -152,6 +159,19 @@ class AndroidPlatformAutomationOps(
         AccessibilityBridge.typeText(targetQuery, text)
 
     override suspend fun scroll(direction: String): AccessibilityActionOutcome = AccessibilityBridge.scroll(direction)
+
+    override suspend fun expandContent(targetQuery: String?): AccessibilityActionOutcome =
+        AccessibilityBridge.expandContent(targetQuery)
+
+    override suspend fun readAndScroll(
+        maxScrolls: Int,
+        expandFirst: Boolean,
+        direction: String
+    ): AccessibilityActionOutcome = AccessibilityBridge.readAndScrollSequence(
+        maxScrolls = maxScrolls,
+        expandFirst = expandFirst,
+        direction = direction
+    )
 
     override suspend fun globalNavigation(action: String): AccessibilityActionOutcome =
         AccessibilityBridge.globalNavigation(action)
@@ -336,6 +356,12 @@ class AndroidDeviceAutomationBridge(
                 ops.typeText(target, text)
             }
             "scroll" -> ops.scroll(params.stringField("direction") ?: target ?: "down")
+            "expand", "show_more", "see_more", "read_more" -> ops.expandContent(target)
+            "read_and_scroll", "inspect_deep", "scroll_read" -> {
+                val maxScrolls = params.stringField("max_scrolls")?.toIntOrNull() ?: 3
+                val direction = params.stringField("direction") ?: "down"
+                ops.readAndScroll(maxScrolls = maxScrolls, expandFirst = true, direction = direction)
+            }
             "back", "home", "recents", "notifications", "quick_settings", "global_action" -> {
                 val nav = if (action == "global_action") (target ?: "back") else action
                 ops.globalNavigation(nav)
@@ -396,6 +422,15 @@ class AndroidDeviceAutomationBridge(
                 appendLine()
                 appendLine("Extracted OCR text:")
                 appendLine(report.extractedText)
+            }
+            if (report.headings.isNotEmpty()) {
+                appendLine("Headings: ${report.headings.take(5).joinToString(" | ")}")
+            }
+            if (report.detectedUrls.isNotEmpty()) {
+                appendLine("Detected URLs: ${report.detectedUrls.take(5).joinToString(", ")}")
+            }
+            if (report.expandableLabels.isNotEmpty()) {
+                appendLine("Expandable controls: ${report.expandableLabels.take(4).joinToString(", ")}")
             }
             if (!report.explanation.isNullOrBlank()) {
                 appendLine()

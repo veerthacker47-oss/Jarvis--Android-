@@ -60,6 +60,7 @@ object PermissionStatusChecker {
         val pm = context.getSystemService(PowerManager::class.java)
         val ignoringBattery = pm?.isIgnoringBatteryOptimizations(context.packageName) == true
         val notifPolicy = NotificationAccessPolicy(context)
+        val awarenessPolicy = com.jarvis.assistant.automation.ContinuousAwarenessPolicy(context)
 
         return PermissionSnapshot(
             microphoneGranted = mic,
@@ -73,7 +74,9 @@ object PermissionStatusChecker {
             overlayFeatureEnabled = overlayFeatureEnabled && overlay,
             notificationPolicyEnabled = notifPolicy.isReaderEnabled(),
             notificationAllowedPackages = notifPolicy.allowedPackages(),
-            declinedOptionalIds = declinedOptionalIds
+            declinedOptionalIds = declinedOptionalIds,
+            continuousAwarenessEnabled = awarenessPolicy.isAwarenessEnabled(),
+            authorizedAwarenessPackages = awarenessPolicy.authorizedPackages()
         )
     }
 

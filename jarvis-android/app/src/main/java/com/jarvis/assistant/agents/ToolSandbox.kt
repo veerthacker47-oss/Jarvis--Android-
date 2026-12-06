@@ -43,6 +43,17 @@ interface AgentWorkspaceBridge {
     fun createReminder(title: String, description: String, delayMinutes: Long): String
     fun createNaturalReminder(command: String, titleOverride: String? = null): String =
         createReminder(titleOverride ?: command, "", 30L)
+    fun saveKnowledgeFinding(
+        title: String,
+        summary: String,
+        topic: String = "General",
+        sourceApp: String = "Agent Research",
+        sourceUrl: String = ""
+    ): String = saveNote(
+        title = "[$topic] $title",
+        body = "$summary\nSource: $sourceApp ${if (sourceUrl.isNotBlank()) "($sourceUrl)" else ""}".trim()
+    )
+    fun findCrossAppKnowledge(query: String): List<String> = searchNotes(query)
 }
 
 /**
@@ -165,6 +176,18 @@ class ToolSandbox(
                         "summary" to "Exact file operation shown to user"
                     )
                 )
+                ToolId.KNOWLEDGE_CAPTURE -> AiToolSpec(
+                    name = tool.name,
+                    description = "Save structured knowledge findings with topic, source app, URL, and cross-app links, or search captured knowledge.",
+                    parametersSchema = schemaObject(
+                        "action" to "save_finding | search_knowledge | cross_app_summary",
+                        "title" to "Concise finding title",
+                        "topic" to "Subject/topic category",
+                        "summary" to "Verified takeaway summary",
+                        "source_app" to "Originating app or website name",
+                        "source_url" to "Optional verified source URL"
+                    )
+                )
             }
         }
     }
@@ -217,9 +240,39 @@ class ToolSandbox(
             )
         }
 
+        // 2b. Enforce strict educational-only financial safety guardrails
+        val targetLabel = args.stringField("target").orEmpty()
+        val combinedText = listOfNotNull(
+            args.stringField("summary"),
+            args.stringField("details"),
+            args.stringField("text"),
+            targetLabel
+        ).joinToString(" ")
+        FinancialSafetyGuard.detectProhibitedTradingAction(combinedText)?.let { violation ->
+            return ToolSandboxResult(
+                toolId = toolId,
+                success = false,
+                output = violation,
+                blockedReason = "Financial execution prohibited"
+            )
+        }
+        if (toolId == ToolId.ACCESSIBILITY_UI && FinancialSafetyGuard.isProhibitedUiTargetLabel(targetLabel)) {
+            return ToolSandboxResult(
+                toolId = toolId,
+                success = false,
+                output = "Blocked tapping '$targetLabel': real-money trading or payment UI automation is prohibited.",
+                blockedReason = "Financial UI interaction prohibited"
+            )
+        }
+
         // 3. Enforce ApprovalGate for sensitive tools or agents configured with requireSensitiveApproval
         val needsApproval = toolId.sensitive ||
-            (context.agent.requireSensitiveApproval && toolId != ToolId.WEB_RESEARCH && toolId != ToolId.BROWSER_NAV && toolId != ToolId.NOTES_MEMORY && toolId != ToolId.REMINDER_SCHEDULER)
+            (context.agent.requireSensitiveApproval &&
+                toolId != ToolId.WEB_RESEARCH &&
+                toolId != ToolId.BROWSER_NAV &&
+                toolId != ToolId.NOTES_MEMORY &&
+                toolId != ToolId.REMINDER_SCHEDULER &&
+                toolId != ToolId.KNOWLEDGE_CAPTURE)
 
         if (needsApproval) {
             val summary = args.stringField("summary")
@@ -368,6 +421,41 @@ class ToolSandbox(
                     val desc = args.stringField("description").orEmpty()
                     val delayMin = args.stringField("delay_minutes")?.toLongOrNull()?.coerceAtLeast(1L) ?: 30L
                     ToolSandboxResult(toolId, true, bridge.createReminder(reqTitle, desc, delayMin))
+                }
+            }
+
+            ToolId.KNOWLEDGE_CAPTURE -> {
+                val bridge = workspaceBridge
+                    ?: return ToolSandboxResult(toolId, false, "Knowledge capture bridge is unavailable.", "No bridge")
+                val action = args.stringField("action")?.lowercase().orEmpty()
+                val title = args.stringField("title").orEmpty()
+                val topic = args.stringField("topic").orEmpty().ifBlank { "General" }
+                val summary = args.stringField("summary") ?: args.stringField("content").orEmpty()
+                val sourceApp = args.stringField("source_app").orEmpty().ifBlank { "Agent Research" }
+                val sourceUrl = args.stringField("source_url").orEmpty()
+                when (action) {
+                    "search_knowledge", "cross_app_summary" -> {
+                        val matches = bridge.findCrossAppKnowledge(summary.ifBlank { title.ifBlank { topic } })
+                        val text = if (matches.isEmpty()) "No matching captured knowledge findings." else matches.joinToString("\n")
+                        ToolSandboxResult(toolId, true, text)
+                    }
+                    else -> {
+                        if (title.isBlank() && summary.isBlank()) {
+                            ToolSandboxResult(toolId, false, "Finding title and summary cannot both be blank.", "Invalid input")
+                        } else {
+                            ToolSandboxResult(
+                                toolId,
+                                true,
+                                bridge.saveKnowledgeFinding(
+                                    title = title.ifBlank { topic },
+                                    summary = summary,
+                                    topic = topic,
+                                    sourceApp = sourceApp,
+                                    sourceUrl = sourceUrl
+                                )
+                            )
+                        }
+                    }
                 }
             }
 

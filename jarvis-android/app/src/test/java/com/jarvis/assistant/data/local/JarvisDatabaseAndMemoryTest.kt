@@ -6,12 +6,18 @@ import androidx.sqlite.db.SupportSQLiteDatabase
 import androidx.sqlite.db.SupportSQLiteOpenHelper
 import androidx.sqlite.db.framework.FrameworkSQLiteOpenHelperFactory
 import androidx.test.core.app.ApplicationProvider
+import com.jarvis.assistant.domain.model.CapturedKnowledgeItem
 import com.jarvis.assistant.domain.model.ChatConversation
 import com.jarvis.assistant.domain.model.ChatMessage
 import com.jarvis.assistant.domain.model.ExecutionHistoryEntry
+import com.jarvis.assistant.domain.model.KnowledgeSourceType
 import com.jarvis.assistant.domain.model.MessageSender
 import com.jarvis.assistant.domain.model.RecurrenceRule
 import com.jarvis.assistant.domain.model.ReminderEntry
+import com.jarvis.assistant.domain.model.VerificationStatus
+import com.jarvis.assistant.domain.model.WhatsAppActionLogEntry
+import com.jarvis.assistant.domain.model.WhatsAppActionOutcomeStatus
+import com.jarvis.assistant.domain.model.WhatsAppWatchRule
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -186,7 +192,11 @@ class JarvisDatabaseAndMemoryTest {
         v1Helper.close()
 
         val migratedDb = Room.databaseBuilder(context, JarvisDatabase::class.java, dbName)
-            .addMigrations(JarvisDatabaseMigrations.MIGRATION_1_2)
+            .addMigrations(
+                JarvisDatabaseMigrations.MIGRATION_1_2,
+                JarvisDatabaseMigrations.MIGRATION_2_3,
+                JarvisDatabaseMigrations.MIGRATION_3_4
+            )
             .allowMainThreadQueries()
             .build()
 
@@ -206,5 +216,61 @@ class JarvisDatabaseAndMemoryTest {
             migratedDb.close()
             context.deleteDatabase(dbName)
         }
+    }
+
+    @Test
+    fun persistsDeduplicatedCapturedKnowledgeWhatsAppRulesAndActionLogs() = runBlocking {
+        val first = repository.upsertCapturedKnowledge(
+            item = CapturedKnowledgeItem(
+                title = "RBI Liquidity Briefing",
+                summary = "Central bank maintained policy repo rate and injected durable liquidity.",
+                topic = "Market & Finance",
+                sourceType = KnowledgeSourceType.WEB_ARTICLE,
+                sourceApp = "Google Chrome",
+                sourceUrl = "https://example.org/rbi-policy-brief"
+            ),
+            alsoSyncToNotes = true
+        )
+        val duplicateByUrl = repository.upsertCapturedKnowledge(
+            item = CapturedKnowledgeItem(
+                title = "RBI Liquidity Briefing Updated",
+                summary = "Central bank maintained policy repo rate, projected balanced GDP growth, and noted food price risks.",
+                topic = "Market & Finance",
+                sourceType = KnowledgeSourceType.CHROME_SCREEN,
+                sourceApp = "Google Chrome",
+                sourceUrl = "https://example.org/rbi-policy-brief",
+                verificationStatus = VerificationStatus.SCREEN_OBSERVED
+            ),
+            alsoSyncToNotes = true
+        )
+
+        assertEquals(first.id, duplicateByUrl.id)
+        assertEquals(1, repository.loadCapturedKnowledge().size)
+        assertEquals(1, repository.searchCapturedKnowledge("liquidity").size)
+        assertEquals(1, repository.loadNotes().size)
+
+        val rule = WhatsAppWatchRule(
+            id = "wa-rule-tuition",
+            name = "Tuition Schedule",
+            contactOrGroupFilter = "Physics Tuition",
+            topicKeywords = listOf("homework", "class"),
+            replyTemplate = "Noted, thank you.",
+            autoSendApproved = false
+        )
+        repository.upsertWhatsAppWatchRule(rule)
+        assertEquals(1, repository.loadWhatsAppWatchRules().size)
+
+        repository.recordWhatsAppActionLog(
+            WhatsAppActionLogEntry(
+                senderOrGroup = "Physics Tuition",
+                messagePreview = "Homework chapter 4 due tomorrow",
+                matchedRuleId = rule.id,
+                matchedRuleName = rule.name,
+                draftedReply = "Noted, thank you.",
+                outcomeStatus = WhatsAppActionOutcomeStatus.DRAFT_PREPARED,
+                outcomeNote = "Saved follow-up note"
+            )
+        )
+        assertEquals(1, repository.loadWhatsAppActionLogs().size)
     }
 }

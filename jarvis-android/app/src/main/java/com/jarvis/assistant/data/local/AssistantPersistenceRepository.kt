@@ -2,18 +2,29 @@ package com.jarvis.assistant.data.local
 
 import android.content.Context
 import com.jarvis.assistant.automation.DeviceSecurityGuard
+import com.jarvis.assistant.domain.model.AutonomousTaskStatus
+import com.jarvis.assistant.domain.model.BrowserResearchHistoryEntry
+import com.jarvis.assistant.domain.model.CapturedKnowledgeItem
 import com.jarvis.assistant.domain.model.ChatConversation
 import com.jarvis.assistant.domain.model.ChatMessage
 import com.jarvis.assistant.domain.model.ExecutionHistoryEntry
+import com.jarvis.assistant.domain.model.ExecutionReturnReport
+import com.jarvis.assistant.domain.model.KnowledgeSourceType
 import com.jarvis.assistant.domain.model.MemoryEntry
 import com.jarvis.assistant.domain.model.MessageSender
 import com.jarvis.assistant.domain.model.NoteEntry
 import com.jarvis.assistant.domain.model.RecurrenceRule
 import com.jarvis.assistant.domain.model.ReminderEntry
+import com.jarvis.assistant.domain.model.ScheduledTask
+import com.jarvis.assistant.domain.model.VerificationStatus
+import com.jarvis.assistant.domain.model.WhatsAppActionLogEntry
+import com.jarvis.assistant.domain.model.WhatsAppWatchRule
 import com.jarvis.assistant.security.SecretRedactor
+import com.jarvis.assistant.time.IstTime
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.map
+import java.security.MessageDigest
 
 /**
  * Unified SQLite/Room persistence repository for conversations, messages, memories,
@@ -32,6 +43,11 @@ class AssistantPersistenceRepository(
     private val noteDao = db.noteDao()
     private val reminderDao = db.reminderDao()
     private val historyDao = db.executionHistoryDao()
+    private val scheduledTaskDao = db.scheduledTaskDao()
+    private val browserHistoryDao = db.browserResearchHistoryDao()
+    private val capturedKnowledgeDao = db.capturedKnowledgeDao()
+    private val whatsAppRuleDao = db.whatsAppWatchRuleDao()
+    private val whatsAppLogDao = db.whatsAppActionLogDao()
 
     val conversationsFlow: Flow<List<ChatConversation>> = combine(
         conversationDao.observeConversations(),
@@ -61,6 +77,28 @@ class AssistantPersistenceRepository(
     val executionHistoryFlow: Flow<List<ExecutionHistoryEntry>> = historyDao.observeRecent().map { list ->
         list.map { it.toDomain() }
     }
+
+    val scheduledTasksFlow: Flow<List<ScheduledTask>> = combine(
+        scheduledTaskDao.observeAllTasks(),
+        scheduledTaskDao.observeAllSubtasks()
+    ) { tasks, subtasks ->
+        val grouped = subtasks.groupBy { it.taskId }
+        tasks.map { entity ->
+            entity.toDomain(grouped[entity.id].orEmpty().map { it.toDomain() })
+        }
+    }
+
+    val browserResearchHistoryFlow: Flow<List<BrowserResearchHistoryEntry>> =
+        browserHistoryDao.observeRecent().map { list -> list.map { it.toDomain() } }
+
+    val capturedKnowledgeFlow: Flow<List<CapturedKnowledgeItem>> =
+        capturedKnowledgeDao.observeAll().map { list -> list.map { it.toDomain() } }
+
+    val whatsAppWatchRulesFlow: Flow<List<WhatsAppWatchRule>> =
+        whatsAppRuleDao.observeAll().map { list -> list.map { it.toDomain() } }
+
+    val whatsAppActionLogsFlow: Flow<List<WhatsAppActionLogEntry>> =
+        whatsAppLogDao.observeRecent().map { list -> list.map { it.toDomain() } }
 
     // ---- Conversations & Messages
 
@@ -308,6 +346,289 @@ class AssistantPersistenceRepository(
     suspend fun clearExecutionHistory() {
         historyDao.deleteAll()
     }
+
+    // ---- Scheduled Autonomous Tasks, Subtasks & Browser Research History
+
+    suspend fun loadScheduledTasks(): List<ScheduledTask> {
+        val tasks = scheduledTaskDao.getAllTasks()
+        val subtasksByTask = scheduledTaskDao.getAllSubtasks().groupBy { it.taskId }
+        return tasks.map { entity ->
+            entity.toDomain(subtasksByTask[entity.id].orEmpty().map { it.toDomain() })
+        }
+    }
+
+    suspend fun findScheduledTaskById(taskId: String): ScheduledTask? {
+        val entity = scheduledTaskDao.findTaskById(taskId) ?: return null
+        val subs = scheduledTaskDao.getSubtasksForTask(taskId).map { it.toDomain() }
+        return entity.toDomain(subs)
+    }
+
+    suspend fun upsertScheduledTask(task: ScheduledTask) {
+        val safe = sanitizeScheduledTask(task)
+        scheduledTaskDao.upsertTaskWithSubtasks(
+            ScheduledTaskEntity.fromDomain(safe),
+            safe.subtasks.mapIndexed { idx, sub ->
+                TaskSubtaskEntity.fromDomain(sub.copy(taskId = safe.id, orderIndex = idx))
+            }
+        )
+    }
+
+    suspend fun upsertScheduledPlan(tasks: List<ScheduledTask>) {
+        for (task in tasks) {
+            upsertScheduledTask(task)
+        }
+    }
+
+    suspend fun deleteScheduledTask(taskId: String) {
+        scheduledTaskDao.deleteTaskById(taskId)
+    }
+
+    suspend fun markAllCompletedTasksReported() {
+        scheduledTaskDao.markAllCompletedReported(System.currentTimeMillis())
+    }
+
+    suspend fun clearCompletedAndCancelledTasks() {
+        scheduledTaskDao.clearCompletedAndCancelled()
+    }
+
+    suspend fun recoverInterruptedRunningTasks(reason: String = "Interrupted by app or system restart — queued to resume."): Int {
+        val all = loadScheduledTasks()
+        var recovered = 0
+        for (task in all) {
+            if (task.status == AutonomousTaskStatus.RUNNING) {
+                recovered++
+                upsertScheduledTask(
+                    task.copy(
+                        status = AutonomousTaskStatus.INTERRUPTED,
+                        interruptionReason = reason,
+                        updatedAtMs = System.currentTimeMillis()
+                    )
+                )
+            }
+        }
+        return recovered
+    }
+
+    suspend fun buildExecutionReturnReport(tasks: List<ScheduledTask>? = null): ExecutionReturnReport {
+        val list = tasks ?: loadScheduledTasks()
+        val completed = list.filter { it.status == AutonomousTaskStatus.COMPLETED }
+            .sortedByDescending { it.actualEndMs ?: it.updatedAtMs }
+        val inProgress = list.filter { it.status == AutonomousTaskStatus.RUNNING }
+        val pending = list.filter {
+            it.status == AutonomousTaskStatus.SCHEDULED ||
+                it.status == AutonomousTaskStatus.PENDING ||
+                it.status == AutonomousTaskStatus.WAITING_NETWORK ||
+                it.status == AutonomousTaskStatus.WAITING_RESOURCE ||
+                it.status == AutonomousTaskStatus.WAITING_DEPENDENCY ||
+                it.status == AutonomousTaskStatus.PAUSED
+        }
+        val interruptedOrFailed = list.filter {
+            it.status == AutonomousTaskStatus.INTERRUPTED ||
+                it.status == AutonomousTaskStatus.FAILED ||
+                it.status == AutonomousTaskStatus.CANCELLED
+        }
+        return ExecutionReturnReport(
+            generatedAtMs = System.currentTimeMillis(),
+            timezoneLabel = IstTime.DISPLAY_LABEL,
+            completedTasks = completed,
+            inProgressTasks = inProgress,
+            pendingTasks = pending,
+            interruptedOrFailedTasks = interruptedOrFailed,
+            unreadCompletionCount = completed.count { !it.reportedToUser }
+        )
+    }
+
+    suspend fun recordBrowserResearchHistory(entry: BrowserResearchHistoryEntry) {
+        val safe = entry.copy(
+            url = SecretRedactor.redact(entry.url),
+            pageTitle = DeviceSecurityGuard.redactSensitiveText(entry.pageTitle),
+            extractedFacts = DeviceSecurityGuard.redactSensitiveText(entry.extractedFacts)
+        )
+        browserHistoryDao.insert(BrowserResearchHistoryEntity.fromDomain(safe))
+    }
+
+    suspend fun loadBrowserResearchHistory(limit: Int = 200): List<BrowserResearchHistoryEntry> =
+        browserHistoryDao.getRecent(limit).map { it.toDomain() }
+
+    // ---- Automatic Knowledge Capture & Cross-App Research Memory
+
+    suspend fun loadCapturedKnowledge(limit: Int = 300): List<CapturedKnowledgeItem> =
+        capturedKnowledgeDao.getAll(limit).map { it.toDomain() }
+
+    suspend fun searchCapturedKnowledge(query: String): List<CapturedKnowledgeItem> {
+        val clean = query.trim()
+        return if (clean.isEmpty()) loadCapturedKnowledge()
+        else capturedKnowledgeDao.search(clean).map { it.toDomain() }
+    }
+
+    suspend fun findCapturedKnowledgeById(id: String): CapturedKnowledgeItem? =
+        capturedKnowledgeDao.findById(id)?.toDomain()
+
+    /**
+     * Upserts automatically captured research/awareness findings with secret redaction
+     * and deduplication by normalized URL or normalized content fingerprint.
+     */
+    suspend fun upsertCapturedKnowledge(
+        item: CapturedKnowledgeItem,
+        alsoSyncToNotes: Boolean = false
+    ): CapturedKnowledgeItem {
+        val cleanTitle = DeviceSecurityGuard.redactSensitiveText(SecretRedactor.redact(item.title.trim()))
+            .ifBlank { "Captured Finding" }
+        val cleanSummary = DeviceSecurityGuard.redactSensitiveText(SecretRedactor.redact(item.summary.trim()))
+        val cleanUrl = SecretRedactor.redact(item.sourceUrl.trim())
+        val cleanTopic = DeviceSecurityGuard.redactSensitiveText(item.topic.trim()).ifBlank { "General" }
+        val hash = item.contentHash.ifBlank {
+            computeKnowledgeHash(cleanTopic, cleanTitle, cleanSummary, cleanUrl)
+        }
+
+        val existingByUrl = if (cleanUrl.isNotBlank()) capturedKnowledgeDao.findByUrl(cleanUrl) else null
+        val existingByHash = capturedKnowledgeDao.findByHash(hash)
+        val duplicate = existingByUrl ?: existingByHash
+
+        val now = System.currentTimeMillis()
+        val finalized = if (duplicate != null) {
+            val prev = duplicate.toDomain()
+            val mergedSummary = if (cleanSummary.length > prev.summary.length) cleanSummary else prev.summary
+            prev.copy(
+                title = cleanTitle.ifBlank { prev.title },
+                summary = mergedSummary,
+                topic = if (cleanTopic != "General") cleanTopic else prev.topic,
+                sourceUrl = cleanUrl.ifBlank { prev.sourceUrl },
+                linkedTaskId = item.linkedTaskId ?: prev.linkedTaskId,
+                linkedTaskTitle = item.linkedTaskTitle ?: prev.linkedTaskTitle,
+                verificationStatus = if (prev.verificationStatus == VerificationStatus.MIXED_SOURCES) {
+                    VerificationStatus.MIXED_SOURCES
+                } else {
+                    item.verificationStatus
+                },
+                confidenceScore = maxOf(prev.confidenceScore, item.confidenceScore),
+                crossAppGroupId = item.crossAppGroupId ?: prev.crossAppGroupId,
+                evidenceClassification = item.evidenceClassification.ifBlank { prev.evidenceClassification },
+                contentHash = hash,
+                updatedAtMs = now
+            )
+        } else {
+            item.copy(
+                title = cleanTitle,
+                summary = cleanSummary,
+                topic = cleanTopic,
+                sourceUrl = cleanUrl,
+                contentHash = hash,
+                updatedAtMs = now
+            )
+        }
+
+        capturedKnowledgeDao.upsert(CapturedKnowledgeEntity.fromDomain(finalized))
+
+        if (alsoSyncToNotes && finalized.sourceType != KnowledgeSourceType.AGENT_NOTE) {
+            val noteBody = buildString {
+                appendLine("Topic: ${finalized.topic} • App: ${finalized.sourceApp}")
+                appendLine("Verification: ${finalized.verificationStatus.label} • Time: ${IstTime.formatShort(finalized.observedAtMs)}")
+                if (finalized.evidenceClassification.isNotBlank()) {
+                    appendLine("Classification: ${finalized.evidenceClassification}")
+                }
+                appendLine()
+                appendLine(finalized.summary)
+                if (finalized.sourceUrl.isNotBlank()) {
+                    appendLine()
+                    appendLine("Source: ${finalized.sourceUrl}")
+                }
+                if (!finalized.linkedTaskTitle.isNullOrBlank()) {
+                    appendLine("Linked Task: ${finalized.linkedTaskTitle}")
+                }
+            }.trim()
+            saveNote(
+                existingId = "kc-note-${finalized.id}",
+                title = "[${finalized.sourceType.label}] ${finalized.title}",
+                body = noteBody
+            )
+        }
+        return finalized
+    }
+
+    suspend fun updateCapturedKnowledgeFields(
+        id: String,
+        title: String,
+        summary: String,
+        topic: String
+    ): CapturedKnowledgeItem? {
+        val existing = capturedKnowledgeDao.findById(id)?.toDomain() ?: return null
+        val updated = existing.copy(
+            title = DeviceSecurityGuard.redactSensitiveText(title.trim()).ifBlank { existing.title },
+            summary = DeviceSecurityGuard.redactSensitiveText(summary.trim()).ifBlank { existing.summary },
+            topic = DeviceSecurityGuard.redactSensitiveText(topic.trim()).ifBlank { existing.topic },
+            updatedAtMs = System.currentTimeMillis()
+        )
+        capturedKnowledgeDao.upsert(CapturedKnowledgeEntity.fromDomain(updated))
+        return updated
+    }
+
+    suspend fun deleteCapturedKnowledge(id: String) {
+        capturedKnowledgeDao.deleteById(id)
+    }
+
+    suspend fun clearAllCapturedKnowledge() {
+        capturedKnowledgeDao.deleteAll()
+    }
+
+    // ---- WhatsApp Watch Rules & Action Logs
+
+    suspend fun loadWhatsAppWatchRules(): List<WhatsAppWatchRule> =
+        whatsAppRuleDao.getAll().map { it.toDomain() }
+
+    suspend fun upsertWhatsAppWatchRule(rule: WhatsAppWatchRule) {
+        val safe = rule.copy(
+            name = DeviceSecurityGuard.redactSensitiveText(rule.name.trim()).ifBlank { "WhatsApp Rule" },
+            contactOrGroupFilter = DeviceSecurityGuard.redactSensitiveText(rule.contactOrGroupFilter.trim()),
+            replyTemplate = DeviceSecurityGuard.redactSensitiveText(rule.replyTemplate.trim()),
+            updatedAtMs = System.currentTimeMillis()
+        )
+        whatsAppRuleDao.upsert(WhatsAppWatchRuleEntity.fromDomain(safe))
+    }
+
+    suspend fun deleteWhatsAppWatchRule(id: String) {
+        whatsAppRuleDao.deleteById(id)
+    }
+
+    suspend fun loadWhatsAppActionLogs(limit: Int = 120): List<WhatsAppActionLogEntry> =
+        whatsAppLogDao.getRecent(limit).map { it.toDomain() }
+
+    suspend fun recordWhatsAppActionLog(entry: WhatsAppActionLogEntry) {
+        val safe = entry.copy(
+            senderOrGroup = DeviceSecurityGuard.redactSensitiveText(entry.senderOrGroup),
+            messagePreview = DeviceSecurityGuard.redactSensitiveText(entry.messagePreview),
+            draftedReply = DeviceSecurityGuard.redactSensitiveText(entry.draftedReply),
+            outcomeNote = DeviceSecurityGuard.redactSensitiveText(entry.outcomeNote)
+        )
+        whatsAppLogDao.insert(WhatsAppActionLogEntity.fromDomain(safe))
+    }
+
+    suspend fun clearWhatsAppActionLogs() {
+        whatsAppLogDao.deleteAll()
+    }
+
+    private fun computeKnowledgeHash(topic: String, title: String, summary: String, url: String): String {
+        val basis = "${topic.lowercase()}|${title.lowercase()}|${summary.lowercase().take(240)}|${url.lowercase()}"
+        val digest = MessageDigest.getInstance("SHA-256").digest(basis.toByteArray(Charsets.UTF_8))
+        return digest.joinToString("") { "%02x".format(it) }.take(32)
+    }
+
+    private fun sanitizeScheduledTask(task: ScheduledTask): ScheduledTask = task.copy(
+        title = DeviceSecurityGuard.redactSensitiveText(task.title),
+        description = DeviceSecurityGuard.redactSensitiveText(task.description),
+        goalPrompt = DeviceSecurityGuard.redactSensitiveText(task.goalPrompt),
+        resultSummary = DeviceSecurityGuard.redactSensitiveText(task.resultSummary),
+        resultDetails = DeviceSecurityGuard.redactSensitiveText(task.resultDetails),
+        interruptionReason = task.interruptionReason?.let { DeviceSecurityGuard.redactSensitiveText(it) },
+        errorMessage = task.errorMessage?.let { DeviceSecurityGuard.redactSensitiveText(it) },
+        timezoneId = IstTime.ZONE_ID_STRING,
+        subtasks = task.subtasks.map { sub ->
+            sub.copy(
+                title = DeviceSecurityGuard.redactSensitiveText(sub.title),
+                outputNote = DeviceSecurityGuard.redactSensitiveText(sub.outputNote)
+            )
+        }
+    )
 
     companion object {
         private val SECRET_KEYVALUE_PATTERN = Regex(

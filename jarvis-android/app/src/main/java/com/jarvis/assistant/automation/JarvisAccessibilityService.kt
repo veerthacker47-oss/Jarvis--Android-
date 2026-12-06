@@ -13,20 +13,26 @@ import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.withTimeoutOrNull
 import java.lang.ref.WeakReference
 
 /**
  * Clean-room Android AccessibilityService supporting permitted UI tree inspection,
- * tapping, typing, scrolling, global navigation, and Android 11+ screenshot capture
- * with explicit post-action verification and password-field masking.
+ * semantic heading/expandable discovery, content expansion, bounded intentional scrolling,
+ * tapping, typing, global navigation, Android 11+ screenshot capture, and authorized
+ * passive screen observation with post-action diff verification and password masking.
  */
 class JarvisAccessibilityService : AccessibilityService() {
 
     private var lastSnapshotUpdateMs: Long = 0L
+    private var lastObservationAtMs: Long = 0L
+    private var lastObservationDigest: String = ""
 
     override fun onServiceConnected() {
         super.onServiceConnected()
@@ -38,7 +44,8 @@ class JarvisAccessibilityService : AccessibilityService() {
         val now = System.currentTimeMillis()
         if (now - lastSnapshotUpdateMs < SNAPSHOT_DEBOUNCE_MS) return
         lastSnapshotUpdateMs = now
-        captureSnapshotInternal()?.let { AccessibilityBridge.updateLatestSnapshot(it) }
+        val snap = captureSnapshotInternal() ?: return
+        emitAuthorizedObservationIfNeeded(snap, now)
     }
 
     override fun onInterrupt() {
@@ -53,6 +60,33 @@ class JarvisAccessibilityService : AccessibilityService() {
     override fun onDestroy() {
         AccessibilityBridge.detach(this)
         super.onDestroy()
+    }
+
+    private fun emitAuthorizedObservationIfNeeded(snap: ScreenTreeSnapshot, nowMs: Long) {
+        if (snap.containsSensitiveFields) return
+        val policy = ContinuousAwarenessPolicy(this)
+        if (!policy.isPackageAuthorized(snap.packageName, packageName)) return
+
+        val readable = snap.extractReadableBodyText()
+        if (readable.length < 40) return
+        if (DeviceSecurityGuard.containsRestrictedAuthOrChallenge(snap.toCompactSummary()) != null) return
+
+        val digest = "${snap.packageName}|${readable.take(320).hashCode()}|${snap.extractDetectedUrls().firstOrNull().orEmpty()}"
+        if (digest == lastObservationDigest && nowMs - lastObservationAtMs < OBSERVATION_COOLDOWN_MS) return
+        if (nowMs - lastObservationAtMs < MIN_OBSERVATION_INTERVAL_MS) return
+
+        lastObservationDigest = digest
+        lastObservationAtMs = nowMs
+        AccessibilityBridge.emitObservation(
+            ScreenObservationEvent(
+                packageName = snap.packageName,
+                headings = snap.extractHeadings(),
+                readableText = readable.take(4_000),
+                detectedUrls = snap.extractDetectedUrls(),
+                expandableLabels = snap.extractExpandableControls(),
+                observedAtMs = nowMs
+            )
+        )
     }
 
     internal fun captureSnapshotInternal(): ScreenTreeSnapshot? {
@@ -73,16 +107,36 @@ class JarvisAccessibilityService : AccessibilityService() {
 
             val rawText = if (isPassword) "" else node.text?.toString().orEmpty()
             val rawDesc = if (isPassword) "" else node.contentDescription?.toString().orEmpty()
+            val rawHint = if (isPassword || Build.VERSION.SDK_INT < Build.VERSION_CODES.O) "" else node.hintText?.toString().orEmpty()
             val cleanText = DeviceSecurityGuard.redactSensitiveText(rawText)
             val cleanDesc = DeviceSecurityGuard.redactSensitiveText(rawDesc)
+            val cleanHint = DeviceSecurityGuard.redactSensitiveText(rawHint)
             val resId = node.viewIdResourceName
+            val clsName = node.className?.toString()
+
+            val isHeadingNode = (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && node.isHeading) ||
+                clsName?.contains("Heading", ignoreCase = true) == true
+            val hasExpandAction = node.actionList.any { it.id == AccessibilityNodeInfo.ACTION_EXPAND }
+            val isExpandableNode = hasExpandAction ||
+                ScreenTreeSnapshot.looksLikeExpandControl(cleanText.ifBlank { cleanDesc })
+            val isCheckedSelected = node.isChecked || node.isSelected
+            val role = when {
+                isHeadingNode -> "heading"
+                node.isEditable -> "input"
+                node.isClickable -> "button"
+                isExpandableNode -> "expandable"
+                else -> ""
+            }
 
             val meaningful = cleanText.isNotBlank() ||
                 cleanDesc.isNotBlank() ||
+                cleanHint.isNotBlank() ||
                 !resId.isNullOrBlank() ||
                 node.isClickable ||
                 node.isEditable ||
                 node.isScrollable ||
+                isHeadingNode ||
+                isExpandableNode ||
                 isPassword
 
             if (meaningful && !bounds.isEmpty) {
@@ -90,7 +144,7 @@ class JarvisAccessibilityService : AccessibilityService() {
                     UiNodeSnapshot(
                         index = nodes.size,
                         viewIdResourceName = resId,
-                        className = node.className?.toString(),
+                        className = clsName,
                         text = cleanText,
                         contentDescription = cleanDesc,
                         bounds = UiNodeBounds(bounds.left, bounds.top, bounds.right, bounds.bottom),
@@ -98,7 +152,12 @@ class JarvisAccessibilityService : AccessibilityService() {
                         editable = node.isEditable,
                         scrollable = node.isScrollable,
                         focused = node.isFocused,
-                        isPasswordMasked = isPassword
+                        isPasswordMasked = isPassword,
+                        isHeading = isHeadingNode,
+                        isExpandable = isExpandableNode,
+                        isCheckedOrSelected = isCheckedSelected,
+                        hintText = cleanHint,
+                        nodeRole = role
                     )
                 )
             }
@@ -136,7 +195,7 @@ class JarvisAccessibilityService : AccessibilityService() {
         val root = rootInActiveWindow
             ?: return AccessibilityActionOutcome(false, "Accessibility root window detached.")
 
-        val matched = findFirstMatchingNode(root, query)
+        val matched = findBestMatchingNode(root, query)
             ?: return AccessibilityActionOutcome(false, "No visible UI element matched '$query'.")
 
         var dispatched = false
@@ -291,6 +350,153 @@ class JarvisAccessibilityService : AccessibilityService() {
         )
     }
 
+    internal suspend fun expandContent(targetQuery: String? = null): AccessibilityActionOutcome {
+        val before = captureSnapshotInternal()
+            ?: return AccessibilityActionOutcome(false, "No active window available for expansion.")
+        DeviceSecurityGuard.containsRestrictedAuthOrChallenge(before.toCompactSummary())?.let { reason ->
+            return AccessibilityActionOutcome(
+                false,
+                "Refused automated expansion on protected authentication/verification screen ($reason)."
+            )
+        }
+
+        val root = rootInActiveWindow
+            ?: return AccessibilityActionOutcome(false, "Accessibility root window detached.")
+
+        val candidates = if (!targetQuery.isNullOrBlank()) {
+            listOfNotNull(findBestMatchingNode(root, targetQuery))
+        } else {
+            findExpandableNodes(root).take(MAX_EXPAND_ACTIONS)
+        }
+
+        if (candidates.isEmpty()) {
+            return AccessibilityActionOutcome(
+                success = false,
+                message = "No expandable section or 'Show more' control visible in ${before.packageName}.",
+                verifiedSnapshot = before
+            )
+        }
+
+        var triggeredCount = 0
+        for (candidate in candidates) {
+            val expandOk = candidate.performAction(AccessibilityNodeInfo.ACTION_EXPAND)
+            val clickOk = if (!expandOk) {
+                findClickableTarget(candidate)?.performAction(AccessibilityNodeInfo.ACTION_CLICK) == true
+            } else {
+                true
+            }
+            val tapOk = if (!clickOk) {
+                val rect = Rect()
+                candidate.getBoundsInScreen(rect)
+                !rect.isEmpty && performGestureTap(rect.exactCenterX(), rect.exactCenterY())
+            } else {
+                true
+            }
+            if (expandOk || clickOk || tapOk) {
+                triggeredCount++
+                delay(VERIFY_DELAY_MS)
+            }
+        }
+
+        if (triggeredCount == 0) {
+            return AccessibilityActionOutcome(
+                success = false,
+                message = "Found expandable control(s) in ${before.packageName}, but UI rejected expansion.",
+                verifiedSnapshot = before
+            )
+        }
+
+        val after = captureSnapshotInternal()
+        val newLines = computeNewReadableLines(before, after)
+        val expandedTextNote = if (newLines.isNotEmpty()) {
+            "Revealed ${newLines.size} new item(s): ${newLines.take(5).joinToString(" | ").take(260)}"
+        } else {
+            "Triggered $triggeredCount expand control(s); no additional text lines differed."
+        }
+
+        return AccessibilityActionOutcome(
+            success = true,
+            message = expandedTextNote,
+            verifiedSnapshot = after
+        )
+    }
+
+    internal suspend fun readAndScrollSequence(
+        maxScrolls: Int = DEFAULT_MAX_SCROLLS,
+        expandFirst: Boolean = true,
+        direction: String = "down"
+    ): AccessibilityActionOutcome {
+        val boundedScrolls = maxScrolls.coerceIn(1, MAX_BOUNDED_SCROLLS)
+        val initial = captureSnapshotInternal()
+            ?: return AccessibilityActionOutcome(false, "No active window available to read.")
+
+        DeviceSecurityGuard.containsRestrictedAuthOrChallenge(initial.toCompactSummary())?.let { reason ->
+            return AccessibilityActionOutcome(
+                false,
+                "Stopped reading screen in ${initial.packageName}: protected authentication/verification screen ($reason)."
+            )
+        }
+
+        val collectedLines = linkedSetOf<String>()
+        val collectedUrls = linkedSetOf<String>()
+        val collectedHeadings = linkedSetOf<String>()
+        fun absorb(snap: ScreenTreeSnapshot) {
+            collectedHeadings.addAll(snap.extractHeadings())
+            collectedUrls.addAll(snap.extractDetectedUrls())
+            snap.extractReadableBodyText()
+                .lineSequence()
+                .map { it.trim() }
+                .filter { it.length >= 4 }
+                .forEach { collectedLines.add(it) }
+        }
+
+        absorb(initial)
+        if (expandFirst && initial.extractExpandableControls().isNotEmpty()) {
+            expandContent(null).verifiedSnapshot?.let { absorb(it) }
+        }
+
+        var latest = captureSnapshotInternal() ?: initial
+        var scrollsPerformed = 0
+        for (step in 1..boundedScrolls) {
+            val prevCount = collectedLines.size
+            val scrollOutcome = scrollScreen(direction)
+            if (!scrollOutcome.success) break
+            scrollsPerformed++
+            val nextSnap = scrollOutcome.verifiedSnapshot ?: break
+            latest = nextSnap
+
+            if (DeviceSecurityGuard.containsRestrictedAuthOrChallenge(nextSnap.toCompactSummary()) != null) {
+                break
+            }
+            if (expandFirst && nextSnap.extractExpandableControls().isNotEmpty()) {
+                expandContent(null).verifiedSnapshot?.let { absorb(it) }
+            } else {
+                absorb(nextSnap)
+            }
+            if (collectedLines.size == prevCount) {
+                // Boundary or repeating feed reached; stop safely instead of scrolling forever.
+                break
+            }
+        }
+
+        val summary = buildString {
+            appendLine("Read ${latest.packageName} across $scrollsPerformed bounded scroll(s) (${collectedLines.size} unique lines):")
+            if (collectedHeadings.isNotEmpty()) {
+                appendLine("Headings: ${collectedHeadings.take(6).joinToString(" | ")}")
+            }
+            if (collectedUrls.isNotEmpty()) {
+                appendLine("URLs: ${collectedUrls.take(5).joinToString(", ")}")
+            }
+            append(collectedLines.take(45).joinToString("\n").take(3_200))
+        }.trim()
+
+        return AccessibilityActionOutcome(
+            success = collectedLines.isNotEmpty(),
+            message = summary,
+            verifiedSnapshot = latest
+        )
+    }
+
     internal suspend fun runGlobalNavigation(actionName: String): AccessibilityActionOutcome {
         val code = when (actionName.trim().lowercase()) {
             "back" -> GLOBAL_ACTION_BACK
@@ -399,23 +605,68 @@ class JarvisAccessibilityService : AccessibilityService() {
         return null
     }
 
-    private fun findFirstMatchingNode(root: AccessibilityNodeInfo, query: String): AccessibilityNodeInfo? {
+    private fun findBestMatchingNode(root: AccessibilityNodeInfo, query: String): AccessibilityNodeInfo? {
         val q = query.trim().lowercase()
         val queue = ArrayDeque<AccessibilityNodeInfo>()
         queue.add(root)
+        var bestNode: AccessibilityNodeInfo? = null
+        var bestScore = Int.MIN_VALUE
+
         while (queue.isNotEmpty()) {
             val node = queue.removeFirst()
-            val text = node.text?.toString()?.lowercase().orEmpty()
-            val desc = node.contentDescription?.toString()?.lowercase().orEmpty()
+            val text = node.text?.toString()?.lowercase()?.trim().orEmpty()
+            val desc = node.contentDescription?.toString()?.lowercase()?.trim().orEmpty()
             val resId = node.viewIdResourceName?.lowercase().orEmpty()
-            if (text.contains(q) || desc.contains(q) || resId.endsWith("/$q") || resId == q) {
-                return node
+            var score = Int.MIN_VALUE
+            when {
+                text == q || desc == q || resId.endsWith("/$q") || resId == q -> score = 100
+                text.contains(q) || desc.contains(q) -> score = 60
+                resId.contains(q) -> score = 40
+            }
+            if (score > Int.MIN_VALUE) {
+                if (node.isClickable) score += 20
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && node.isHeading) score += 5
+                if (score > bestScore) {
+                    bestScore = score
+                    bestNode = node
+                }
             }
             for (i in 0 until node.childCount) {
                 node.getChild(i)?.let { queue.add(it) }
             }
         }
-        return null
+        return bestNode
+    }
+
+    private fun findExpandableNodes(root: AccessibilityNodeInfo): List<AccessibilityNodeInfo> {
+        val matches = mutableListOf<AccessibilityNodeInfo>()
+        val queue = ArrayDeque<AccessibilityNodeInfo>()
+        queue.add(root)
+        while (queue.isNotEmpty()) {
+            val node = queue.removeFirst()
+            val text = node.text?.toString().orEmpty()
+            val desc = node.contentDescription?.toString().orEmpty()
+            val hasExpand = node.actionList.any { it.id == AccessibilityNodeInfo.ACTION_EXPAND }
+            val labelMatches = ScreenTreeSnapshot.looksLikeExpandControl(text.ifBlank { desc })
+            if ((hasExpand || labelMatches) && (node.isClickable || hasExpand || findClickableTarget(node) != null)) {
+                matches.add(node)
+            }
+            for (i in 0 until node.childCount) {
+                node.getChild(i)?.let { queue.add(it) }
+            }
+        }
+        return matches
+    }
+
+    private fun computeNewReadableLines(before: ScreenTreeSnapshot, after: ScreenTreeSnapshot?): List<String> {
+        if (after == null) return emptyList()
+        val prevLines = before.extractReadableBodyText().lineSequence().map { it.trim() }.toSet()
+        return after.extractReadableBodyText()
+            .lineSequence()
+            .map { it.trim() }
+            .filter { it.isNotBlank() && it !in prevLines }
+            .distinct()
+            .toList()
     }
 
     private fun findFocusedEditableNode(root: AccessibilityNodeInfo): AccessibilityNodeInfo? {
@@ -462,6 +713,11 @@ class JarvisAccessibilityService : AccessibilityService() {
         private const val MAX_TREE_NODES = 120
         private const val SNAPSHOT_DEBOUNCE_MS = 220L
         private const val VERIFY_DELAY_MS = 260L
+        private const val MIN_OBSERVATION_INTERVAL_MS = 1_500L
+        private const val OBSERVATION_COOLDOWN_MS = 8_000L
+        private const val MAX_EXPAND_ACTIONS = 3
+        private const val DEFAULT_MAX_SCROLLS = 3
+        private const val MAX_BOUNDED_SCROLLS = 5
     }
 }
 
@@ -478,7 +734,8 @@ sealed class ScreenshotOutcome {
 
 /**
  * Thread-safe observable bridge tracking AccessibilityService lifecycle connection,
- * disconnection, latest redacted UI snapshot, and delegating permitted automation commands.
+ * disconnection, latest redacted UI snapshot, authorized passive observations,
+ * and delegating permitted automation commands.
  */
 object AccessibilityBridge {
     private val _connected = MutableStateFlow(false)
@@ -489,6 +746,9 @@ object AccessibilityBridge {
 
     private val _lastNotice = MutableStateFlow<String?>(null)
     val lastNotice: StateFlow<String?> = _lastNotice.asStateFlow()
+
+    private val _observationEvents = MutableSharedFlow<ScreenObservationEvent>(extraBufferCapacity = 32)
+    val observationEvents: SharedFlow<ScreenObservationEvent> = _observationEvents.asSharedFlow()
 
     @Volatile
     private var serviceRef: WeakReference<JarvisAccessibilityService>? = null
@@ -513,6 +773,10 @@ object AccessibilityBridge {
 
     fun updateLatestSnapshot(snapshot: ScreenTreeSnapshot?) {
         _latestSnapshot.value = snapshot
+    }
+
+    fun emitObservation(event: ScreenObservationEvent) {
+        _observationEvents.tryEmit(event)
     }
 
     fun currentService(): JarvisAccessibilityService? = serviceRef?.get()
@@ -547,6 +811,22 @@ object AccessibilityBridge {
         val svc = serviceRef?.get()
             ?: return AccessibilityActionOutcome(false, "Accessibility Service disconnected before scroll.")
         return svc.scrollScreen(direction)
+    }
+
+    suspend fun expandContent(targetQuery: String? = null): AccessibilityActionOutcome {
+        val svc = serviceRef?.get()
+            ?: return AccessibilityActionOutcome(false, "Accessibility Service disconnected before expand.")
+        return svc.expandContent(targetQuery)
+    }
+
+    suspend fun readAndScrollSequence(
+        maxScrolls: Int = 3,
+        expandFirst: Boolean = true,
+        direction: String = "down"
+    ): AccessibilityActionOutcome {
+        val svc = serviceRef?.get()
+            ?: return AccessibilityActionOutcome(false, "Accessibility Service disconnected before bounded reading.")
+        return svc.readAndScrollSequence(maxScrolls = maxScrolls, expandFirst = expandFirst, direction = direction)
     }
 
     suspend fun globalNavigation(action: String): AccessibilityActionOutcome {
