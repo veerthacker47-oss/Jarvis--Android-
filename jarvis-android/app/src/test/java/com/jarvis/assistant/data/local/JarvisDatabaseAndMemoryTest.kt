@@ -11,9 +11,12 @@ import com.jarvis.assistant.domain.model.ChatConversation
 import com.jarvis.assistant.domain.model.ChatMessage
 import com.jarvis.assistant.domain.model.ExecutionHistoryEntry
 import com.jarvis.assistant.domain.model.KnowledgeSourceType
+import com.jarvis.assistant.domain.model.MemoryCategory
 import com.jarvis.assistant.domain.model.MessageSender
 import com.jarvis.assistant.domain.model.RecurrenceRule
 import com.jarvis.assistant.domain.model.ReminderEntry
+import com.jarvis.assistant.domain.model.SourceCitation
+import com.jarvis.assistant.domain.model.TimerEntry
 import com.jarvis.assistant.domain.model.VerificationStatus
 import com.jarvis.assistant.domain.model.WhatsAppActionLogEntry
 import com.jarvis.assistant.domain.model.WhatsAppActionOutcomeStatus
@@ -195,7 +198,8 @@ class JarvisDatabaseAndMemoryTest {
             .addMigrations(
                 JarvisDatabaseMigrations.MIGRATION_1_2,
                 JarvisDatabaseMigrations.MIGRATION_2_3,
-                JarvisDatabaseMigrations.MIGRATION_3_4
+                JarvisDatabaseMigrations.MIGRATION_3_4,
+                JarvisDatabaseMigrations.MIGRATION_4_5
             )
             .allowMainThreadQueries()
             .build()
@@ -212,6 +216,17 @@ class JarvisDatabaseAndMemoryTest {
             val history = migratedRepo.loadExecutionHistory()
             assertEquals(1, history.size)
             assertEquals("", history.single().resultDetails)
+
+            // Verify v5 tables & columns work cleanly after v1->v5 migration
+            val timer = TimerEntry(
+                id = "timer-v5",
+                label = "Focus Sprint",
+                durationMs = 300_000L,
+                targetEpochMs = System.currentTimeMillis() + 300_000L
+            )
+            migratedRepo.upsertTimer(timer)
+            assertEquals(1, migratedRepo.getActiveTimers().size)
+            assertEquals("Focus Sprint", migratedRepo.findTimerById("timer-v5")?.label)
         } finally {
             migratedDb.close()
             context.deleteDatabase(dbName)
@@ -272,5 +287,72 @@ class JarvisDatabaseAndMemoryTest {
             )
         )
         assertEquals(1, repository.loadWhatsAppActionLogs().size)
+    }
+
+    @Test
+    fun supportsFiveCategoryMemoryDedupPriorityWeightingAutoCaptureAndCitationsPersistence() = runBlocking {
+        // Near-duplicate in same canonical category updates existing entry instead of duplicating
+        val m1 = repository.saveOrUpdateMemory(
+            existingId = null,
+            category = MemoryCategory.PROJECT_MEMORY.label,
+            content = "Working on JARVIS Android Kotlin Jetpack Compose upgrade",
+            canonicalCategory = MemoryCategory.PROJECT_MEMORY
+        ).getOrThrow()
+        val m1Dup = repository.saveOrUpdateMemory(
+            existingId = null,
+            category = MemoryCategory.PROJECT_MEMORY.label,
+            content = "Working on JARVIS Android Kotlin Jetpack Compose upgrade v2",
+            canonicalCategory = MemoryCategory.PROJECT_MEMORY
+        ).getOrThrow()
+        assertEquals(m1.id, m1Dup.id)
+
+        // Priority weighting orders System Knowledge > User Memory > Conversation Memory on tie/no-query
+        repository.saveOrUpdateMemory(
+            existingId = null,
+            category = MemoryCategory.CONVERSATION_MEMORY.label,
+            content = "Discussed weather yesterday",
+            canonicalCategory = MemoryCategory.CONVERSATION_MEMORY
+        ).getOrThrow()
+        val sysMem = repository.saveOrUpdateMemory(
+            existingId = null,
+            category = MemoryCategory.SYSTEM_KNOWLEDGE.label,
+            content = "JARVIS supports online web research and timers",
+            canonicalCategory = MemoryCategory.SYSTEM_KNOWLEDGE
+        ).getOrThrow()
+
+        val ranked = repository.retrieveRelevantMemories("", repository.loadMemories(), limit = 5)
+        assertEquals(sysMem.id, ranked.first().id)
+
+        // Auto-capture rejects secrets and stores safe preferences
+        repository.captureAutoMemoryFromTurn("I prefer password: topsecret99", "Noted.")
+        repository.captureAutoMemoryFromTurn("I prefer concise IST bullet summaries", "Understood.")
+        val allMem = repository.loadMemories()
+        assertFalse(allMem.any { it.content.contains("topsecret99") })
+        assertTrue(allMem.any { it.canonicalCategory == MemoryCategory.USER_MEMORY && it.source == "auto" })
+
+        // Citations persist on ChatMessage v5 columns
+        val conv = ChatConversation(
+            id = "conv-cite",
+            title = "Research Chat",
+            messages = listOf(
+                ChatMessage(
+                    id = "m-cite",
+                    sender = MessageSender.ASSISTANT,
+                    content = "Summary ready.",
+                    citations = listOf(
+                        SourceCitation(
+                            title = "Android 16 Docs",
+                            url = "https://developer.android.com/about/versions/16",
+                            publisher = "developer.android.com",
+                            publishedDate = "2026-01-10"
+                        )
+                    )
+                )
+            )
+        )
+        repository.createConversation(conv)
+        val reloaded = repository.loadConversations().first { it.id == "conv-cite" }
+        assertEquals(1, reloaded.messages.single().citations.size)
+        assertEquals("Android 16 Docs", reloaded.messages.single().citations.single().title)
     }
 }

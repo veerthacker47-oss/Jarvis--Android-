@@ -204,10 +204,83 @@ class AnthropicClient(
                         AiRole.ASSISTANT -> "assistant"
                         AiRole.USER, AiRole.TOOL, AiRole.SYSTEM -> "user"
                     }
+                    val images = msg.allImagesBase64()
                     add(
                         buildJsonObject {
                             put("role", role)
-                            put("content", msg.content)
+                            when {
+                                msg.role == AiRole.TOOL && !msg.toolCallId.isNullOrBlank() -> {
+                                    put(
+                                        "content",
+                                        buildJsonArray {
+                                            add(
+                                                buildJsonObject {
+                                                    put("type", "tool_result")
+                                                    put("tool_use_id", msg.toolCallId)
+                                                    put("content", msg.content)
+                                                }
+                                            )
+                                        }
+                                    )
+                                }
+                                msg.role == AiRole.ASSISTANT && msg.toolCalls.isNotEmpty() -> {
+                                    put(
+                                        "content",
+                                        buildJsonArray {
+                                            if (msg.content.isNotBlank()) {
+                                                add(
+                                                    buildJsonObject {
+                                                        put("type", "text")
+                                                        put("text", msg.content)
+                                                    }
+                                                )
+                                            }
+                                            msg.toolCalls.forEach { tc ->
+                                                val parsedInput = runCatching {
+                                                    json.parseToJsonElement(tc.argumentsJson).jsonObject
+                                                }.getOrElse { buildJsonObject {} }
+                                                add(
+                                                    buildJsonObject {
+                                                        put("type", "tool_use")
+                                                        put("id", tc.id)
+                                                        put("name", tc.name)
+                                                        put("input", parsedInput)
+                                                    }
+                                                )
+                                            }
+                                        }
+                                    )
+                                }
+                                images.isNotEmpty() && msg.role == AiRole.USER -> {
+                                    put(
+                                        "content",
+                                        buildJsonArray {
+                                            images.forEach { b64 ->
+                                                add(
+                                                    buildJsonObject {
+                                                        put("type", "image")
+                                                        put(
+                                                            "source",
+                                                            buildJsonObject {
+                                                                put("type", "base64")
+                                                                put("media_type", "image/jpeg")
+                                                                put("data", b64)
+                                                            }
+                                                        )
+                                                    }
+                                                )
+                                            }
+                                            add(
+                                                buildJsonObject {
+                                                    put("type", "text")
+                                                    put("text", msg.content.ifBlank { "Analyze attached image(s)." })
+                                                }
+                                            )
+                                        }
+                                    )
+                                }
+                                else -> put("content", msg.content)
+                            }
                         }
                     )
                 }

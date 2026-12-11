@@ -28,19 +28,32 @@ interface ConversationDao {
     @Query("SELECT * FROM chat_messages WHERE content LIKE '%' || :query || '%' ORDER BY timestampMs DESC LIMIT :limit")
     suspend fun searchMessages(query: String, limit: Int = 50): List<ChatMessageEntity>
 
+    @Query("SELECT * FROM chat_messages WHERE id = :id LIMIT 1")
+    suspend fun findMessageById(id: String): ChatMessageEntity?
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertConversation(entity: ConversationEntity)
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertMessages(messages: List<ChatMessageEntity>)
 
-    @Query("UPDATE chat_messages SET sender = :sender, content = :content, providerUsed = :providerUsed, modelUsed = :modelUsed WHERE id = :messageId")
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insertMessagesIfAbsent(messages: List<ChatMessageEntity>)
+
+    @Query(
+        "UPDATE chat_messages SET sender = :sender, content = :content, providerUsed = :providerUsed, modelUsed = :modelUsed, " +
+            "generatedImagesJson = :generatedImagesJson, researchMetaJson = :researchMetaJson, citationsJson = :citationsJson " +
+            "WHERE id = :messageId"
+    )
     suspend fun updateMessage(
         messageId: String,
         sender: String,
         content: String,
         providerUsed: String?,
-        modelUsed: String?
+        modelUsed: String?,
+        generatedImagesJson: String = "[]",
+        researchMetaJson: String? = null,
+        citationsJson: String = "[]"
     )
 
     @Query("UPDATE conversations SET title = :title, updatedAtMs = :updatedAtMs WHERE id = :conversationId")
@@ -299,4 +312,25 @@ interface WhatsAppActionLogDao {
 
     @Query("DELETE FROM whatsapp_action_logs")
     suspend fun deleteAll()
+}
+
+@Dao
+interface TimerDao {
+    @Query("SELECT * FROM timers ORDER BY targetEpochMs ASC")
+    fun observeAll(): Flow<List<TimerEntity>>
+
+    @Query("SELECT * FROM timers ORDER BY targetEpochMs ASC")
+    suspend fun getAll(): List<TimerEntity>
+
+    @Query("SELECT * FROM timers WHERE id = :id LIMIT 1")
+    suspend fun findById(id: String): TimerEntity?
+
+    @Query("SELECT * FROM timers WHERE completed = 0 AND cancelled = 0 ORDER BY targetEpochMs ASC")
+    suspend fun getActiveTimers(): List<TimerEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(entity: TimerEntity)
+
+    @Query("DELETE FROM timers WHERE id = :id")
+    suspend fun deleteById(id: String)
 }

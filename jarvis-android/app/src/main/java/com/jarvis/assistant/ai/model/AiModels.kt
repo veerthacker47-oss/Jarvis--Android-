@@ -27,8 +27,16 @@ data class AiChatMessage(
     val content: String,
     val toolCallId: String? = null,
     val toolCalls: List<AiToolCall> = emptyList(),
-    val imageBase64Jpeg: String? = null
-)
+    val imageBase64Jpeg: String? = null,
+    val imageBase64List: List<String> = emptyList(),
+    val toolName: String? = null
+) {
+    fun allImagesBase64(): List<String> =
+        (listOfNotNull(imageBase64Jpeg) + imageBase64List)
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .distinct()
+}
 
 data class AiChatRequest(
     val systemPrompt: String,
@@ -37,6 +45,7 @@ data class AiChatRequest(
     val requiredCapabilities: Set<ModelCapability> = setOf(ModelCapability.CHAT),
     val preferFastVoice: Boolean = false,
     val preferReasoning: Boolean = false,
+    val preferImageGeneration: Boolean = false,
     val temperature: Double = 0.4,
     val maxTokens: Int = 2048
 )

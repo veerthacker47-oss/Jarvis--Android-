@@ -6,6 +6,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -16,9 +18,11 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.outlined.Add
@@ -47,10 +51,12 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalUriHandler
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.jarvis.assistant.domain.model.CapturedKnowledgeItem
+import com.jarvis.assistant.domain.model.MemoryCategory
 import com.jarvis.assistant.domain.model.MemoryEntry
 import com.jarvis.assistant.domain.model.NoteEntry
 import com.jarvis.assistant.domain.model.RecurrenceRule
@@ -102,6 +108,7 @@ fun MemoryNotesRemindersSheet(
 
     var editingReminder by remember { mutableStateOf<ReminderEntry?>(null) }
     var showReminderDialog by remember { mutableStateOf(false) }
+    var showTimerDialog by remember { mutableStateOf(false) }
 
     var editingKnowledge by remember { mutableStateOf<CapturedKnowledgeItem?>(null) }
 
@@ -190,19 +197,65 @@ fun MemoryNotesRemindersSheet(
 
         when (tab) {
             AssistantPanelTab.MEMORY -> {
-                val visibleMemories = remember(uiState.memories, queryLower) {
-                    if (queryLower.isEmpty()) uiState.memories
-                    else uiState.memories.filter {
-                        it.category.lowercase().contains(queryLower) ||
-                            it.content.lowercase().contains(queryLower)
+                val activeCatFilter = uiState.memoryCategoryFilter
+                val visibleMemories = remember(uiState.memories, queryLower, activeCatFilter) {
+                    uiState.memories.filter { mem ->
+                        val catMatches = activeCatFilter == null || mem.canonicalCategory == activeCatFilter
+                        val queryMatches = queryLower.isEmpty() ||
+                            mem.category.lowercase().contains(queryLower) ||
+                            mem.canonicalCategory.label.lowercase().contains(queryLower) ||
+                            mem.content.lowercase().contains(queryLower)
+                        catMatches && queryMatches
                     }
                 }
                 Text(
-                    text = "Saved memories are persisted locally and filtered by relevance during AI turns. Passwords, API keys, OTPs, and card numbers are never stored here.",
+                    text = "5-Category Persistent Memory. Relevant entries are prioritized across conversations; secrets, passwords, and API keys are automatically rejected.",
                     style = MaterialTheme.typography.bodySmall,
                     color = JarvisColors.TextMuted,
-                    modifier = Modifier.padding(bottom = 8.dp)
+                    modifier = Modifier.padding(bottom = 6.dp)
                 )
+                LazyRow(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(bottom = 6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    item(key = "cat-all") {
+                        val selected = activeCatFilter == null
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(6.dp))
+                                .background(if (selected) JarvisColors.PureWhite else JarvisColors.SurfaceDark)
+                                .border(1.dp, JarvisColors.Hairline, RoundedCornerShape(6.dp))
+                                .clickable { viewModel.setMemoryCategoryFilter(null) }
+                                .padding(horizontal = 8.dp, vertical = 5.dp)
+                        ) {
+                            Text(
+                                text = "All (${uiState.memories.size})",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (selected) JarvisColors.Obsidian else JarvisColors.TextSecondary
+                            )
+                        }
+                    }
+                    items(MemoryCategory.entries, key = { it.name }) { cat ->
+                        val selected = activeCatFilter == cat
+                        val count = uiState.memories.count { it.canonicalCategory == cat }
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(6.dp))
+                                .background(if (selected) JarvisColors.PureWhite else JarvisColors.SurfaceDark)
+                                .border(1.dp, JarvisColors.Hairline, RoundedCornerShape(6.dp))
+                                .clickable { viewModel.setMemoryCategoryFilter(cat) }
+                                .padding(horizontal = 8.dp, vertical = 5.dp)
+                        ) {
+                            Text(
+                                text = "${cat.label} ($count)",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (selected) JarvisColors.Obsidian else JarvisColors.TextSecondary
+                            )
+                        }
+                    }
+                }
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -230,12 +283,22 @@ fun MemoryNotesRemindersSheet(
                                 .fillMaxWidth()
                                 .clip(RoundedCornerShape(10.dp))
                                 .background(JarvisColors.SurfaceDark)
-                                .border(1.dp, JarvisColors.Hairline, RoundedCornerShape(10.dp))
+                                .border(
+                                    1.dp,
+                                    if (mem.pinned) JarvisColors.AccentSilver.copy(alpha = 0.5f) else JarvisColors.Hairline,
+                                    RoundedCornerShape(10.dp)
+                                )
                                 .padding(10.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(mem.category.uppercase(), style = MaterialTheme.typography.labelSmall, color = JarvisColors.AccentIce)
+                            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                val badge = buildString {
+                                    append(mem.canonicalCategory.label.uppercase())
+                                    append(" • ")
+                                    append(mem.source.uppercase())
+                                    if (mem.pinned) append(" • PINNED")
+                                }
+                                Text(badge, style = MaterialTheme.typography.labelSmall, color = JarvisColors.AccentIce)
                                 Text(mem.content, style = MaterialTheme.typography.bodyMedium, color = JarvisColors.TextPrimary)
                             }
                             IconButton(onClick = {
@@ -415,6 +478,11 @@ fun MemoryNotesRemindersSheet(
 
                 Spacer(modifier = Modifier.height(6.dp))
 
+                val visibleTimers = remember(uiState.timers, queryLower) {
+                    if (queryLower.isEmpty()) uiState.timers
+                    else uiState.timers.filter { it.label.lowercase().contains(queryLower) }
+                }
+
                 val visibleReminders = remember(uiState.reminders, queryLower, reminderFilter) {
                     uiState.reminders.filter { r ->
                         val matchesQuery = queryLower.isEmpty() ||
@@ -436,6 +504,87 @@ fun MemoryNotesRemindersSheet(
                     modifier = Modifier.weight(1f),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
+                    item(key = "countdown-timers-header") {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(JarvisColors.SurfaceDark)
+                                .border(1.dp, JarvisColors.Hairline, RoundedCornerShape(10.dp))
+                                .padding(10.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = "COUNTDOWN TIMERS (${uiState.activeTimersCount} active)",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = JarvisColors.AccentIce
+                                )
+                                OutlinedButton(onClick = { showTimerDialog = true }) {
+                                    Icon(Icons.Outlined.Add, contentDescription = null, tint = JarvisColors.PureWhite, modifier = Modifier.size(16.dp))
+                                    Text(" Timer", color = JarvisColors.PureWhite)
+                                }
+                            }
+                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                listOf(1L to "1m", 5L to "5m", 10L to "10m", 15L to "15m").forEach { (mins, label) ->
+                                    Box(
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(6.dp))
+                                            .background(JarvisColors.SurfaceElevated)
+                                            .border(1.dp, JarvisColors.Hairline, RoundedCornerShape(6.dp))
+                                            .clickable { viewModel.startTimerFromUi("$label Timer", mins * 60L) }
+                                            .padding(horizontal = 10.dp, vertical = 5.dp)
+                                    ) {
+                                        Text("+$label", style = MaterialTheme.typography.labelSmall, color = JarvisColors.AccentSilver)
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    items(visibleTimers, key = { "timer-${it.id}" }) { timer ->
+                        val running = !timer.completed && !timer.cancelled
+                        val remSec = ((timer.targetEpochMs - uiState.timerTickerEpochMs) / 1000L).coerceAtLeast(0L)
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(JarvisColors.SurfaceElevated)
+                                .border(
+                                    1.dp,
+                                    if (running) JarvisColors.AccentSilver.copy(alpha = 0.45f) else JarvisColors.Hairline,
+                                    RoundedCornerShape(10.dp)
+                                )
+                                .padding(10.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(timer.label, style = MaterialTheme.typography.titleMedium, color = JarvisColors.TextPrimary)
+                                Text(
+                                    text = if (running) {
+                                        "Remaining: ${formatTimerMmSs(remSec)} • ${timer.statusNote}"
+                                    } else {
+                                        timer.statusNote
+                                    },
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (running) JarvisColors.StatusPositive else JarvisColors.TextMuted
+                                )
+                            }
+                            if (running) {
+                                TextButton(onClick = { viewModel.cancelTimer(timer.id) }) {
+                                    Text("Stop", color = JarvisColors.AccentSilver)
+                                }
+                            }
+                            IconButton(onClick = { viewModel.deleteTimer(timer.id) }) {
+                                Icon(Icons.Outlined.DeleteOutline, contentDescription = "Delete Timer", tint = JarvisColors.StatusDanger)
+                            }
+                        }
+                    }
+
                     items(visibleReminders, key = { it.id }) { rem ->
                         Row(
                             modifier = Modifier
@@ -797,16 +946,22 @@ fun MemoryNotesRemindersSheet(
 
     if (showMemoryDialog) {
         val current = editingMemory
-        TwoFieldDialog(
-            title = if (current == null) "Add Memory" else "Edit Memory",
-            firstLabel = "Category (e.g. Preference, Contact)",
-            secondLabel = "Fact to remember",
-            initialFirst = current?.category.orEmpty(),
-            initialSecond = current?.content.orEmpty(),
+        MemoryEditorDialog(
+            initial = current,
             onDismiss = { showMemoryDialog = false },
-            onConfirm = { cat, fact ->
-                viewModel.saveMemory(current?.id, cat, fact)
+            onConfirm = { category, fact, pinned ->
+                viewModel.saveMemory(current?.id, category.label, fact, pinned)
                 showMemoryDialog = false
+            }
+        )
+    }
+
+    if (showTimerDialog) {
+        TimerEditorDialog(
+            onDismiss = { showTimerDialog = false },
+            onConfirm = { label, seconds ->
+                viewModel.startTimerFromUi(label, seconds)
+                showTimerDialog = false
             }
         )
     }
@@ -1096,4 +1251,190 @@ private fun TwoFieldDialog(
             }
         }
     )
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun MemoryEditorDialog(
+    initial: MemoryEntry?,
+    onDismiss: () -> Unit,
+    onConfirm: (category: MemoryCategory, content: String, pinned: Boolean) -> Unit
+) {
+    var selectedCategory by remember(initial) {
+        mutableStateOf(initial?.canonicalCategory ?: MemoryCategory.USER_MEMORY)
+    }
+    var content by remember(initial) { mutableStateOf(initial?.content.orEmpty()) }
+    var pinned by remember(initial) { mutableStateOf(initial?.pinned ?: false) }
+
+    val fieldColors = OutlinedTextFieldDefaults.colors(
+        focusedContainerColor = JarvisColors.SurfaceDark,
+        unfocusedContainerColor = JarvisColors.SurfaceDark,
+        focusedBorderColor = JarvisColors.AccentSilver,
+        unfocusedBorderColor = JarvisColors.Hairline,
+        focusedTextColor = JarvisColors.TextPrimary,
+        unfocusedTextColor = JarvisColors.TextPrimary
+    )
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = JarvisColors.SurfaceElevated,
+        title = {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Text(
+                    if (initial == null) "Add Memory" else "Edit Memory",
+                    color = JarvisColors.TextPrimary,
+                    modifier = Modifier.weight(1f)
+                )
+                IconButton(onClick = onDismiss, modifier = Modifier.size(32.dp)) {
+                    Icon(Icons.Outlined.Close, contentDescription = "Close", tint = JarvisColors.TextSecondary)
+                }
+            }
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("Category", style = MaterialTheme.typography.labelMedium, color = JarvisColors.TextSecondary)
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    MemoryCategory.entries.forEach { cat ->
+                        val active = cat == selectedCategory
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(6.dp))
+                                .background(if (active) JarvisColors.PureWhite else JarvisColors.SurfaceDark)
+                                .border(1.dp, JarvisColors.Hairline, RoundedCornerShape(6.dp))
+                                .clickable { selectedCategory = cat }
+                                .padding(horizontal = 8.dp, vertical = 5.dp)
+                        ) {
+                            Text(
+                                text = cat.label,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (active) JarvisColors.Obsidian else JarvisColors.TextSecondary
+                            )
+                        }
+                    }
+                }
+                OutlinedTextField(
+                    value = content,
+                    onValueChange = { content = it },
+                    label = { Text("Fact or preference to remember") },
+                    minLines = 2,
+                    colors = fieldColors,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text("Pin memory (high retrieval priority)", style = MaterialTheme.typography.bodySmall, color = JarvisColors.TextSecondary)
+                    Checkbox(checked = pinned, onCheckedChange = { pinned = it })
+                }
+            }
+        },
+        confirmButton = {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedButton(onClick = onDismiss) { Text("Cancel", color = JarvisColors.TextSecondary) }
+                Button(
+                    onClick = { onConfirm(selectedCategory, content, pinned) },
+                    enabled = content.isNotBlank(),
+                    colors = ButtonDefaults.buttonColors(containerColor = JarvisColors.PureWhite, contentColor = JarvisColors.Obsidian)
+                ) {
+                    Text("Save")
+                }
+            }
+        }
+    )
+}
+
+@Composable
+private fun TimerEditorDialog(
+    onDismiss: () -> Unit,
+    onConfirm: (label: String, durationSeconds: Long) -> Unit
+) {
+    var label by remember { mutableStateOf("Focus Timer") }
+    var minutesText by remember { mutableStateOf("5") }
+    var secondsText by remember { mutableStateOf("0") }
+    val fieldColors = OutlinedTextFieldDefaults.colors(
+        focusedContainerColor = JarvisColors.SurfaceDark,
+        unfocusedContainerColor = JarvisColors.SurfaceDark,
+        focusedBorderColor = JarvisColors.AccentSilver,
+        unfocusedBorderColor = JarvisColors.Hairline,
+        focusedTextColor = JarvisColors.TextPrimary,
+        unfocusedTextColor = JarvisColors.TextPrimary
+    )
+    val totalSec = ((minutesText.toLongOrNull() ?: 0L) * 60L) + (secondsText.toLongOrNull() ?: 0L)
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = JarvisColors.SurfaceElevated,
+        title = {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Text("Start Countdown Timer", color = JarvisColors.TextPrimary, modifier = Modifier.weight(1f))
+                IconButton(onClick = onDismiss, modifier = Modifier.size(32.dp)) {
+                    Icon(Icons.Outlined.Close, contentDescription = "Close", tint = JarvisColors.TextSecondary)
+                }
+            }
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(
+                    value = label,
+                    onValueChange = { label = it },
+                    label = { Text("Timer Label") },
+                    singleLine = true,
+                    colors = fieldColors,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = minutesText,
+                        onValueChange = { minutesText = it.filter(Char::isDigit).take(4) },
+                        label = { Text("Minutes") },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        colors = fieldColors,
+                        modifier = Modifier.weight(1f)
+                    )
+                    OutlinedTextField(
+                        value = secondsText,
+                        onValueChange = { secondsText = it.filter(Char::isDigit).take(2) },
+                        label = { Text("Seconds") },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        colors = fieldColors,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedButton(onClick = onDismiss) { Text("Cancel", color = JarvisColors.TextSecondary) }
+                Button(
+                    onClick = { onConfirm(label, totalSec) },
+                    enabled = totalSec > 0L,
+                    colors = ButtonDefaults.buttonColors(containerColor = JarvisColors.PureWhite, contentColor = JarvisColors.Obsidian)
+                ) {
+                    Text("Start Timer")
+                }
+            }
+        }
+    )
+}
+
+private fun formatTimerMmSs(totalSeconds: Long): String {
+    val h = totalSeconds / 3600L
+    val m = (totalSeconds % 3600L) / 60L
+    val s = totalSeconds % 60L
+    return if (h > 0L) String.format("%d:%02d:%02d", h, m, s) else String.format("%02d:%02d", m, s)
 }

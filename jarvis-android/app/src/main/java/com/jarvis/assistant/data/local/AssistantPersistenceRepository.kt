@@ -9,13 +9,18 @@ import com.jarvis.assistant.domain.model.ChatConversation
 import com.jarvis.assistant.domain.model.ChatMessage
 import com.jarvis.assistant.domain.model.ExecutionHistoryEntry
 import com.jarvis.assistant.domain.model.ExecutionReturnReport
+import com.jarvis.assistant.domain.model.GeneratedImageArtifact
 import com.jarvis.assistant.domain.model.KnowledgeSourceType
+import com.jarvis.assistant.domain.model.MemoryCategory
 import com.jarvis.assistant.domain.model.MemoryEntry
 import com.jarvis.assistant.domain.model.MessageSender
 import com.jarvis.assistant.domain.model.NoteEntry
 import com.jarvis.assistant.domain.model.RecurrenceRule
 import com.jarvis.assistant.domain.model.ReminderEntry
+import com.jarvis.assistant.domain.model.ResearchActivitySummary
 import com.jarvis.assistant.domain.model.ScheduledTask
+import com.jarvis.assistant.domain.model.SourceCitation
+import com.jarvis.assistant.domain.model.TimerEntry
 import com.jarvis.assistant.domain.model.VerificationStatus
 import com.jarvis.assistant.domain.model.WhatsAppActionLogEntry
 import com.jarvis.assistant.domain.model.WhatsAppWatchRule
@@ -24,6 +29,10 @@ import com.jarvis.assistant.time.IstTime
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
 import java.security.MessageDigest
 
 /**
@@ -48,6 +57,9 @@ class AssistantPersistenceRepository(
     private val capturedKnowledgeDao = db.capturedKnowledgeDao()
     private val whatsAppRuleDao = db.whatsAppWatchRuleDao()
     private val whatsAppLogDao = db.whatsAppActionLogDao()
+    private val timerDao = db.timerDao()
+    private val metaJson = Json { ignoreUnknownKeys = true }
+    private val conversationDeliveryMutex = Mutex()
 
     val conversationsFlow: Flow<List<ChatConversation>> = combine(
         conversationDao.observeConversations(),
@@ -100,6 +112,9 @@ class AssistantPersistenceRepository(
     val whatsAppActionLogsFlow: Flow<List<WhatsAppActionLogEntry>> =
         whatsAppLogDao.observeRecent().map { list -> list.map { it.toDomain() } }
 
+    val timersFlow: Flow<List<TimerEntry>> =
+        timerDao.observeAll().map { list -> list.map { it.toDomain() } }
+
     // ---- Conversations & Messages
 
     suspend fun loadConversations(): List<ChatConversation> {
@@ -150,14 +165,20 @@ class AssistantPersistenceRepository(
         sender: MessageSender,
         content: String,
         providerUsed: String?,
-        modelUsed: String?
+        modelUsed: String?,
+        generatedImages: List<GeneratedImageArtifact> = emptyList(),
+        researchActivity: ResearchActivitySummary? = null,
+        citations: List<SourceCitation> = emptyList()
     ) {
         conversationDao.updateMessage(
             messageId = messageId,
             sender = sender.name,
             content = DeviceSecurityGuard.redactSensitiveText(content),
             providerUsed = providerUsed,
-            modelUsed = modelUsed
+            modelUsed = modelUsed,
+            generatedImagesJson = metaJson.encodeToString(generatedImages),
+            researchMetaJson = researchActivity?.let { metaJson.encodeToString(it) },
+            citationsJson = metaJson.encodeToString(citations)
         )
     }
 
@@ -183,9 +204,12 @@ class AssistantPersistenceRepository(
     suspend fun saveOrUpdateMemory(
         existingId: String?,
         category: String,
-        content: String
+        content: String,
+        canonicalCategory: MemoryCategory = MemoryCategory.fromLabel(category),
+        source: String = "manual",
+        pinned: Boolean = false
     ): Result<MemoryEntry> {
-        val cleanCategory = category.trim().ifEmpty { "Preference" }
+        val cleanCategory = category.trim().ifEmpty { canonicalCategory.label }
         val cleanContent = content.trim()
         if (cleanContent.isEmpty()) {
             return Result.failure(IllegalArgumentException("Memory content cannot be blank."))
@@ -196,21 +220,101 @@ class AssistantPersistenceRepository(
                 SecurityException("Refused to store sensitive credential in assistant memory ($secretReason). Store API keys only in Encrypted Key Vault.")
             )
         }
-        val entry = if (existingId != null) {
+        val now = System.currentTimeMillis()
+        val dedupMatchId = if (existingId != null) {
+            existingId
+        } else {
+            findNearDuplicateMemoryId(
+                canonicalCategory = canonicalCategory,
+                candidateText = cleanContent,
+                existing = memoryDao.getAll().map { it.toDomain() }
+            )
+        }
+        val entry = if (dedupMatchId != null) {
             MemoryEntry(
-                id = existingId,
+                id = dedupMatchId,
                 category = cleanCategory,
                 content = cleanContent,
-                updatedAtMs = System.currentTimeMillis()
+                updatedAtMs = now,
+                canonicalCategory = canonicalCategory,
+                source = source,
+                pinned = pinned
             )
         } else {
             MemoryEntry(
                 category = cleanCategory,
-                content = cleanContent
+                content = cleanContent,
+                updatedAtMs = now,
+                canonicalCategory = canonicalCategory,
+                source = source,
+                pinned = pinned
             )
         }
         memoryDao.upsert(MemoryEntity.fromDomain(entry))
         return Result.success(entry)
+    }
+
+    suspend fun captureAutoMemoryFromTurn(userText: String, assistantText: String) {
+        val cleanUser = userText.trim()
+        if (cleanUser.length < 10) return
+        if (detectDisallowedSecretReason(cleanUser) != null) return
+
+        val lower = cleanUser.lowercase()
+        val candidate: Pair<MemoryCategory, String>? = when {
+            lower.startsWith("i prefer ") || lower.startsWith("my preference ") || lower.contains("always reply") || lower.contains("call me ") ->
+                MemoryCategory.USER_MEMORY to "User preference: ${cleanUser.take(220)}"
+            lower.contains("working on project ") || lower.contains("my project ") || lower.contains("this repo") || lower.contains("codebase") ->
+                MemoryCategory.PROJECT_MEMORY to "Project context: ${cleanUser.take(220)}"
+            lower.contains("my goal is ") || lower.contains("every morning ") || lower.contains("deadline ") ->
+                MemoryCategory.TASK_MEMORY to "Task context: ${cleanUser.take(220)}"
+            else -> null
+        }
+
+        if (candidate != null) {
+            saveOrUpdateMemory(
+                existingId = null,
+                category = candidate.first.label,
+                content = candidate.second,
+                canonicalCategory = candidate.first,
+                source = "auto"
+            )
+        }
+        // Keep brief conversation continuity summary when substantive research/planning occurs
+        if (assistantText.length > 260 && (lower.contains("plan") || lower.contains("project") || lower.contains("research"))) {
+            val summaryLine = "Session focus: ${cleanUser.take(90)} -> ${assistantText.lineSequence().firstOrNull().orEmpty().take(120)}"
+            if (detectDisallowedSecretReason(summaryLine) == null) {
+                saveOrUpdateMemory(
+                    existingId = null,
+                    category = MemoryCategory.CONVERSATION_MEMORY.label,
+                    content = summaryLine,
+                    canonicalCategory = MemoryCategory.CONVERSATION_MEMORY,
+                    source = "auto"
+                )
+            }
+        }
+    }
+
+    private fun findNearDuplicateMemoryId(
+        canonicalCategory: MemoryCategory,
+        candidateText: String,
+        existing: List<MemoryEntry>
+    ): String? {
+        val normalizedCandidate = candidateText.lowercase().replace(Regex("\\s+"), " ").trim()
+        val candidateTokens = normalizedCandidate.split(Regex("[^a-z0-9]+")).filter { it.length >= 3 }.toSet()
+        for (item in existing) {
+            if (item.canonicalCategory != canonicalCategory) continue
+            val normalizedItem = item.content.lowercase().replace(Regex("\\s+"), " ").trim()
+            if (normalizedItem == normalizedCandidate) return item.id
+            if (candidateTokens.size >= 4) {
+                val itemTokens = normalizedItem.split(Regex("[^a-z0-9]+")).filter { it.length >= 3 }.toSet()
+                val union = (candidateTokens + itemTokens).size
+                val intersection = candidateTokens.intersect(itemTokens).size
+                if (union > 0 && intersection.toFloat() / union.toFloat() >= 0.72f) {
+                    return item.id
+                }
+            }
+        }
+        return null
     }
 
     suspend fun deleteMemory(id: String) {
@@ -222,13 +326,13 @@ class AssistantPersistenceRepository(
     }
 
     /**
-     * Retrieves the top relevant saved memories for the current user prompt without mixing
+     * Retrieves the top relevant saved memories across the 5 canonical categories without mixing
      * raw conversation transcripts into the memory store.
      */
     fun retrieveRelevantMemories(
         query: String,
         allMemories: List<MemoryEntry>,
-        limit: Int = 8
+        limit: Int = 10
     ): List<MemoryEntry> {
         if (allMemories.isEmpty()) return emptyList()
         val tokens = query.lowercase()
@@ -237,29 +341,56 @@ class AssistantPersistenceRepository(
             .toSet()
 
         if (tokens.isEmpty()) {
-            return allMemories.sortedByDescending { it.updatedAtMs }.take(limit)
+            return allMemories
+                .sortedWith(
+                    compareByDescending<MemoryEntry> { it.pinned }
+                        .thenByDescending { it.canonicalCategory.priorityWeight }
+                        .thenByDescending { it.updatedAtMs }
+                )
+                .take(limit)
         }
 
         val scored = allMemories.map { mem ->
-            val hay = "${mem.category} ${mem.content}".lowercase()
+            val hay = "${mem.canonicalCategory.label} ${mem.category} ${mem.content}".lowercase()
             val hits = tokens.count { token -> hay.contains(token) }
-            mem to hits
+            val score = (hits * 10) + (if (mem.pinned) 8 else 0) + mem.canonicalCategory.priorityWeight
+            Triple(mem, hits, score)
         }
 
         val matched = scored.filter { it.second > 0 }
-            .sortedWith(compareByDescending<Pair<MemoryEntry, Int>> { it.second }.thenByDescending { it.first.updatedAtMs })
+            .sortedWith(compareByDescending<Triple<MemoryEntry, Int, Int>> { it.third }.thenByDescending { it.first.updatedAtMs })
             .map { it.first }
 
         return if (matched.size >= limit) {
             matched.take(limit)
         } else {
             val matchedIds = matched.mapTo(mutableSetOf()) { it.id }
-            val recentFallback = allMemories
+            val pinnedOrRecent = allMemories
                 .filter { it.id !in matchedIds }
-                .sortedByDescending { it.updatedAtMs }
+                .sortedWith(
+                    compareByDescending<MemoryEntry> { it.pinned }
+                        .thenByDescending { it.canonicalCategory.priorityWeight }
+                        .thenByDescending { it.updatedAtMs }
+                )
                 .take(limit - matched.size)
-            matched + recentFallback
+            matched + pinnedOrRecent
         }
+    }
+
+    // ---- Countdown Timers
+
+    suspend fun loadTimers(): List<TimerEntry> = timerDao.getAll().map { it.toDomain() }
+
+    suspend fun findTimerById(id: String): TimerEntry? = timerDao.findById(id)?.toDomain()
+
+    suspend fun getActiveTimers(): List<TimerEntry> = timerDao.getActiveTimers().map { it.toDomain() }
+
+    suspend fun upsertTimer(entry: TimerEntry) {
+        timerDao.upsert(TimerEntity.fromDomain(entry))
+    }
+
+    suspend fun deleteTimer(id: String) {
+        timerDao.deleteById(id)
     }
 
     // ---- Notes
@@ -407,6 +538,101 @@ class AssistantPersistenceRepository(
             }
         }
         return recovered
+    }
+
+    /**
+     * Finds any already-active (non-terminal) scheduled task with an equivalent goal/title
+     * so repeated chat/tool/worker dispatches never spawn duplicate background runs.
+     */
+    suspend fun findActiveDuplicateScheduledTask(goalPrompt: String): ScheduledTask? {
+        val clean = goalPrompt.trim().lowercase()
+        if (clean.isEmpty()) return null
+        return loadScheduledTasks().firstOrNull { existing ->
+            !existing.status.isTerminal &&
+                (existing.goalPrompt.trim().equals(clean, ignoreCase = true) ||
+                    existing.title.trim().equals(clean, ignoreCase = true))
+        }
+    }
+
+    /**
+     * Idempotently delivers completed background/autonomous task results into the active
+     * JARVIS conversation using deterministic message ID ("bg-task-result-${task.id}").
+     * Safe to invoke from WorkManager, ViewModel startup, or ON_RESUME without duplicates.
+     */
+    suspend fun deliverCompletedBackgroundTaskResultsToConversations(
+        preferredConversationId: String? = null
+    ): Int = conversationDeliveryMutex.withLock {
+        val completed = loadScheduledTasks()
+            .filter { it.status == AutonomousTaskStatus.COMPLETED }
+            .sortedBy { it.actualEndMs ?: it.updatedAtMs }
+        if (completed.isEmpty()) return@withLock 0
+
+        val allConversations = conversationDao.getAllConversations()
+        val targetConv = if (!preferredConversationId.isNullOrBlank()) {
+            allConversations.firstOrNull { it.id == preferredConversationId } ?: allConversations.firstOrNull()
+        } else {
+            allConversations.firstOrNull()
+        } ?: run {
+            val fresh = ChatConversation(
+                title = "Primary Session",
+                updatedAtMs = System.currentTimeMillis()
+            )
+            createConversation(fresh)
+            ConversationEntity(id = fresh.id, title = fresh.title, updatedAtMs = fresh.updatedAtMs)
+        }
+
+        val toInsert = mutableListOf<ChatMessageEntity>()
+        var latestTimestamp = targetConv.updatedAtMs
+
+        for (task in completed) {
+            val deterministicId = "bg-task-result-${task.id}"
+            if (conversationDao.findMessageById(deterministicId) != null) {
+                continue
+            }
+            val finishedAt = task.actualEndMs ?: task.updatedAtMs
+            val citations = task.sourceReferences.map { ref ->
+                SourceCitation(
+                    title = ref.title,
+                    url = ref.url
+                )
+            }
+            val formattedBody = buildString {
+                appendLine("[Background Task Completed • ${IstTime.formatShort(finishedAt)}]")
+                appendLine("Task: ${task.title} (${task.assignedAgentName})")
+                if (task.resultDetails.isNotBlank()) {
+                    appendLine()
+                    appendLine(task.resultDetails.trim())
+                } else if (task.resultSummary.isNotBlank()) {
+                    appendLine()
+                    appendLine(task.resultSummary.trim())
+                }
+                if (!task.interruptionReason.isNullOrBlank()) {
+                    appendLine()
+                    appendLine("Note: ${task.interruptionReason}")
+                }
+            }.trim()
+
+            val msg = ChatMessage(
+                id = deterministicId,
+                sender = MessageSender.ASSISTANT,
+                content = DeviceSecurityGuard.redactSensitiveText(formattedBody),
+                timestampMs = finishedAt,
+                viaVoice = false,
+                providerUsed = task.assignedAgentName,
+                modelUsed = "Background Autonomous Runner",
+                citations = citations
+            )
+            toInsert += ChatMessageEntity.fromDomain(targetConv.id, msg)
+            if (finishedAt > latestTimestamp) {
+                latestTimestamp = finishedAt
+            }
+        }
+
+        if (toInsert.isNotEmpty()) {
+            conversationDao.insertMessagesIfAbsent(toInsert)
+            conversationDao.updateConversationMeta(targetConv.id, targetConv.title, latestTimestamp)
+        }
+        toInsert.size
     }
 
     suspend fun buildExecutionReturnReport(tasks: List<ScheduledTask>? = null): ExecutionReturnReport {

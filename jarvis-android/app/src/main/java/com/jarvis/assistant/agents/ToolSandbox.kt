@@ -1,5 +1,6 @@
 package com.jarvis.assistant.agents
 
+import com.jarvis.assistant.ai.ImageGenerationClient
 import com.jarvis.assistant.ai.model.AiToolSpec
 import com.jarvis.assistant.domain.model.AgentDefinition
 import com.jarvis.assistant.domain.model.SensitiveActionRequest
@@ -33,8 +34,8 @@ data class ToolSandboxResult(
 )
 
 /**
- * Bridge into app workspace state (notes, memories, reminders) without coupling
- * ToolSandbox to Compose or AndroidViewModel.
+ * Bridge into app workspace state (notes, memories, reminders, timers, research, images, agents)
+ * without coupling ToolSandbox to Compose or AndroidViewModel.
  */
 interface AgentWorkspaceBridge {
     fun saveNote(title: String, body: String): String
@@ -54,11 +55,24 @@ interface AgentWorkspaceBridge {
         body = "$summary\nSource: $sourceApp ${if (sourceUrl.isNotBlank()) "($sourceUrl)" else ""}".trim()
     )
     fun findCrossAppKnowledge(query: String): List<String> = searchNotes(query)
+    fun createTimer(label: String, durationSeconds: Long): String =
+        "Timer '$label' (${durationSeconds}s) requested, but timer scheduler bridge is unavailable."
+    fun listActiveTimers(): String = "No active timers tracked."
+    suspend fun runDeepResearch(query: String, deep: Boolean): DeepResearchResult? = null
+    suspend fun generateImageArtifact(prompt: String, aspectRatio: String = "1:1"): ImageGenerationClient.GenerationOutcome? = null
+    suspend fun delegateToSpecialistAgent(agentNameOrId: String, goal: String): String =
+        "Agent delegation is unavailable in this workspace bridge."
+    suspend fun scheduleBackgroundTask(
+        title: String,
+        goal: String,
+        agentNameOrId: String? = null,
+        delayMinutes: Long = 0L
+    ): String = "Persistent background scheduling is unavailable in this workspace bridge."
 }
 
 /**
- * Optional Phase 6 device automation bridge; null during Phase 5 means honest reporting
- * that phone UI automation is not yet attached, rather than faking execution.
+ * Optional device automation bridge; null during headless unit tests means honest reporting
+ * that phone UI automation is not attached, rather than faking execution.
  */
 interface DeviceAutomationBridge {
     suspend fun executeAction(toolId: ToolId, params: JsonObject): ToolSandboxResult
@@ -82,8 +96,11 @@ class ToolSandbox(
             when (tool) {
                 ToolId.WEB_RESEARCH -> AiToolSpec(
                     name = tool.name,
-                    description = "Search multiple public online sources using Jsoup and return retrieved source facts and URLs.",
-                    parametersSchema = schemaObject("query" to "Search query or topic")
+                    description = "Search multiple public online sources and return retrieved source facts and URLs.",
+                    parametersSchema = schemaObject(
+                        "query" to "Search query or topic",
+                        "deep" to "Optional 'true' for multi-step deep research"
+                    )
                 )
                 ToolId.BROWSER_NAV -> AiToolSpec(
                     name = tool.name,
@@ -92,7 +109,7 @@ class ToolSandbox(
                 )
                 ToolId.NOTES_MEMORY -> AiToolSpec(
                     name = tool.name,
-                    description = "Save or search notes, or save an assistant memory entry.",
+                    description = "Save or search notes, or save an assistant memory entry across System Knowledge, User Memory, Project Memory, Task Memory, or Conversation Memory.",
                     parametersSchema = schemaObject(
                         "action" to "save_note | search_notes | save_memory",
                         "title" to "Note title or memory category",
@@ -101,12 +118,22 @@ class ToolSandbox(
                 )
                 ToolId.REMINDER_SCHEDULER -> AiToolSpec(
                     name = tool.name,
-                    description = "Create a reminder using either a natural-language schedule_text (e.g. 'tomorrow at 7 AM', 'every Monday at 6 PM', 'in 30 minutes') or delay_minutes.",
+                    description = "Create a reminder using either natural-language schedule_text (e.g. 'tomorrow at 7 AM', 'every Monday at 6 PM', 'in 30 minutes') or delay_minutes.",
                     parametersSchema = schemaObject(
                         "title" to "Reminder title",
                         "description" to "Reminder details",
                         "schedule_text" to "Optional natural-language date/time command",
                         "delay_minutes" to "Fallback minutes from now as integer string (e.g. '30')"
+                    )
+                )
+                ToolId.TIMER_ALARM -> AiToolSpec(
+                    name = tool.name,
+                    description = "Start a countdown timer (e.g. duration_seconds='600' or minutes='10') or list active timers.",
+                    parametersSchema = schemaObject(
+                        "action" to "start | list",
+                        "label" to "Timer label (e.g. Tea, Workout, Focus)",
+                        "duration_seconds" to "Duration in seconds as integer string",
+                        "minutes" to "Optional duration in minutes as integer string"
                     )
                 )
                 ToolId.ACCESSIBILITY_UI -> AiToolSpec(
@@ -121,7 +148,7 @@ class ToolSandbox(
                 )
                 ToolId.SCREEN_OCR -> AiToolSpec(
                     name = tool.name,
-                    description = "Read visible screen content or an image URI via ML Kit OCR and Accessibility UI tree.",
+                    description = "Read visible screen content or an image URI via ML Kit OCR, Vision AI, and Accessibility UI tree.",
                     parametersSchema = schemaObject(
                         "question" to "Question about visible screen or image content",
                         "image_uri" to "Optional image URI to run OCR on",
@@ -186,6 +213,14 @@ class ToolSandbox(
                         "summary" to "Verified takeaway summary",
                         "source_app" to "Originating app or website name",
                         "source_url" to "Optional verified source URL"
+                    )
+                )
+                ToolId.IMAGE_GENERATE -> AiToolSpec(
+                    name = tool.name,
+                    description = "Generate an original image using the configured Image Generation provider.",
+                    parametersSchema = schemaObject(
+                        "prompt" to "Detailed visual prompt describing the image to generate",
+                        "aspect_ratio" to "Optional aspect ratio: 1:1 | 16:9 | 9:16"
                     )
                 )
             }
@@ -272,6 +307,8 @@ class ToolSandbox(
                 toolId != ToolId.BROWSER_NAV &&
                 toolId != ToolId.NOTES_MEMORY &&
                 toolId != ToolId.REMINDER_SCHEDULER &&
+                toolId != ToolId.TIMER_ALARM &&
+                toolId != ToolId.IMAGE_GENERATE &&
                 toolId != ToolId.KNOWLEDGE_CAPTURE)
 
         if (needsApproval) {
@@ -347,13 +384,24 @@ class ToolSandbox(
             ToolId.WEB_RESEARCH -> {
                 val query = args.stringField("query")
                     ?: return ToolSandboxResult(toolId, false, "Missing 'query' parameter for web research.", "Invalid input")
-                val report = webResearch.researchTopic(query, maxSources = 3)
-                ToolSandboxResult(
-                    toolId = toolId,
-                    success = report.sources.isNotEmpty(),
-                    output = report.toStructuredFactsBlock(),
-                    blockedReason = if (report.sources.isEmpty()) "No accessible sources" else null
-                )
+                val deep = args.stringField("deep")?.lowercase() == "true"
+                val deepRes = if (deep) workspaceBridge?.runDeepResearch(query, true) else null
+                if (deepRes != null) {
+                    ToolSandboxResult(
+                        toolId = toolId,
+                        success = deepRes.citations.isNotEmpty(),
+                        output = deepRes.structuredContextBlock,
+                        blockedReason = if (deepRes.citations.isEmpty()) "No accessible sources" else null
+                    )
+                } else {
+                    val report = webResearch.researchTopic(query, maxSources = 3)
+                    ToolSandboxResult(
+                        toolId = toolId,
+                        success = report.sources.isNotEmpty(),
+                        output = report.toStructuredFactsBlock(),
+                        blockedReason = if (report.sources.isEmpty()) "No accessible sources" else null
+                    )
+                }
             }
 
             ToolId.BROWSER_NAV -> {
@@ -424,6 +472,45 @@ class ToolSandbox(
                 }
             }
 
+            ToolId.TIMER_ALARM -> {
+                val bridge = workspaceBridge
+                    ?: return ToolSandboxResult(toolId, false, "Timer workspace bridge is unavailable.", "No bridge")
+                val action = args.stringField("action")?.lowercase().orEmpty()
+                if (action == "list") {
+                    ToolSandboxResult(toolId, true, bridge.listActiveTimers())
+                } else {
+                    val sec = args.stringField("duration_seconds")?.toLongOrNull()
+                        ?: args.stringField("minutes")?.toLongOrNull()?.times(60L)
+                        ?: 300L
+                    val label = args.stringField("label") ?: "Agent Timer"
+                    ToolSandboxResult(toolId, true, bridge.createTimer(label, sec.coerceAtLeast(1L)))
+                }
+            }
+
+            ToolId.IMAGE_GENERATE -> {
+                val bridge = workspaceBridge
+                    ?: return ToolSandboxResult(toolId, false, "Image generation bridge is unavailable.", "No bridge")
+                val prompt = args.stringField("prompt")
+                    ?: return ToolSandboxResult(toolId, false, "Missing 'prompt' parameter for image generation.", "Invalid input")
+                val ratio = args.stringField("aspect_ratio") ?: "1:1"
+                when (val outcome = bridge.generateImageArtifact(prompt, ratio)) {
+                    is ImageGenerationClient.GenerationOutcome.Success -> {
+                        val art = outcome.artifact
+                        ToolSandboxResult(
+                            toolId = toolId,
+                            success = true,
+                            output = "Generated image via ${art.providerName} (${art.modelId}). Saved at ${art.localFilePath}."
+                        )
+                    }
+                    is ImageGenerationClient.GenerationOutcome.Failure -> {
+                        ToolSandboxResult(toolId, false, outcome.userMessage, "Image generation failed")
+                    }
+                    null -> {
+                        ToolSandboxResult(toolId, false, "Image generation service is not attached.", "No image generator")
+                    }
+                }
+            }
+
             ToolId.KNOWLEDGE_CAPTURE -> {
                 val bridge = workspaceBridge
                     ?: return ToolSandboxResult(toolId, false, "Knowledge capture bridge is unavailable.", "No bridge")
@@ -473,8 +560,8 @@ class ToolSandbox(
                     ToolSandboxResult(
                         toolId = toolId,
                         success = false,
-                        output = "${toolId.label} approval was recorded, but live Android phone automation is not connected yet (scheduled for Phase 6). No external action was performed.",
-                        blockedReason = "Phase 6 Android automation bridge pending"
+                        output = "${toolId.label} approval was recorded, but live Android phone automation is not connected. No external action was performed.",
+                        blockedReason = "Android automation bridge unavailable"
                     )
                 }
             }

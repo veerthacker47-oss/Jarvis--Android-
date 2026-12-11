@@ -1,13 +1,23 @@
 package com.jarvis.assistant.agents
 
+import com.jarvis.assistant.research.SearchSettingsRepository
 import com.jarvis.assistant.security.SecretRedactor
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.put
+import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
 import org.jsoup.Jsoup
 import java.io.IOException
 import java.net.InetAddress
@@ -21,7 +31,9 @@ data class WebSourceDocument(
     val url: String,
     val title: String,
     val retrievedFacts: List<String>,
-    val snippet: String
+    val snippet: String,
+    val publishedDate: String = "",
+    val providerUsed: String = "Jsoup"
 )
 
 data class SkippedSource(
@@ -32,15 +44,17 @@ data class SkippedSource(
 data class WebResearchReport(
     val query: String,
     val sources: List<WebSourceDocument>,
-    val skippedSources: List<SkippedSource>
+    val skippedSources: List<SkippedSource>,
+    val searchProviderUsed: String = "DuckDuckGo / Jsoup"
 ) {
     fun toStructuredFactsBlock(): String = buildString {
-        appendLine("RETRIEVED WEB SOURCES (verified URLs & raw extracted facts):")
+        appendLine("RETRIEVED WEB SOURCES ($searchProviderUsed — verified URLs & extracted facts):")
         if (sources.isEmpty()) {
             appendLine("- No accessible public source pages returned extractable facts.")
         } else {
             sources.forEachIndexed { idx, src ->
-                appendLine("[Source ${idx + 1}] ${src.title} — ${src.url}")
+                val dateNote = if (src.publishedDate.isNotBlank()) " (Published: ${src.publishedDate})" else ""
+                appendLine("[Source ${idx + 1}] ${src.title}$dateNote — ${src.url}")
                 src.retrievedFacts.take(5).forEach { fact ->
                     appendLine("  • $fact")
                 }
@@ -56,69 +70,239 @@ data class WebResearchReport(
 }
 
 /**
- * Performs real online web research and webpage extraction via OkHttp + Jsoup.
- * Enforces URL validation, per-host robots.txt rules, timeouts, malformed HTML resilience,
- * and refuses to bypass logins, paywalls, or anti-bot protections.
+ * Performs real online web research and webpage extraction via Tavily Search API (optional key),
+ * Brave Search API (optional key), and DuckDuckGo HTML + Jsoup fallback.
+ * Enforces URL validation, SSRF checks, per-host robots.txt rules, timeouts, and refuses
+ * to bypass logins, paywalls, or anti-bot protections.
  */
 class WebResearchEngine(
     private val httpClient: OkHttpClient = defaultClient(),
     private val searchEndpointUrl: String = DEFAULT_SEARCH_URL,
-    private val allowPrivateHostsForTesting: Boolean = false
+    private val allowPrivateHostsForTesting: Boolean = false,
+    private val searchSettings: SearchSettingsRepository? = null
 ) {
     private val robotsCache = ConcurrentHashMap<String, RobotsPolicy>()
+    private val json = Json { ignoreUnknownKeys = true }
 
-    suspend fun researchTopic(query: String, maxSources: Int = 3): WebResearchReport = withContext(Dispatchers.IO) {
+    private data class SearchCandidateHit(
+        val url: String,
+        val titleHint: String = "",
+        val snippetHint: String = "",
+        val publishedDate: String = "",
+        val providerName: String = "DuckDuckGo"
+    )
+
+    suspend fun researchTopic(
+        query: String,
+        maxSources: Int = 3,
+        onActivityEvent: ((String) -> Unit)? = null
+    ): WebResearchReport = withContext(Dispatchers.IO) {
         val cleanQuery = SecretRedactor.redact(query.trim())
         require(cleanQuery.isNotEmpty()) { "Research query cannot be blank." }
 
         val skipped = mutableListOf<SkippedSource>()
         val explicitUrls = extractUrlsFromText(cleanQuery)
-        val candidateUrls = linkedSetOf<String>()
-        candidateUrls.addAll(explicitUrls)
-
-        if (candidateUrls.size < maxSources) {
-            val discovered = runCatching { querySearchEngine(cleanQuery, maxSources + 2) }
-                .onFailure { err ->
-                    skipped.add(
-                        SkippedSource(
-                            url = searchEndpointUrl,
-                            reason = "Search endpoint unavailable: ${SecretRedactor.redact(err.message ?: "error")}"
-                        )
-                    )
-                }
-                .getOrDefault(emptyList())
-            candidateUrls.addAll(discovered)
+        val candidateHits = linkedMapOf<String, SearchCandidateHit>()
+        for (url in explicitUrls) {
+            candidateHits[url] = SearchCandidateHit(url = url, providerName = "Direct URL")
         }
 
-        val limitedCandidates = candidateUrls.take((maxSources + 2).coerceAtMost(6))
+        var providerUsed = "DuckDuckGo / Jsoup"
+        if (candidateHits.size < maxSources) {
+            val discovery = discoverSearchCandidates(
+                query = cleanQuery,
+                limit = maxSources + 3,
+                skipped = skipped,
+                onActivityEvent = onActivityEvent
+            )
+            providerUsed = discovery.first
+            for (hit in discovery.second) {
+                if (!candidateHits.containsKey(hit.url)) {
+                    candidateHits[hit.url] = hit
+                }
+            }
+        }
+
+        val limitedCandidates = candidateHits.values.take((maxSources + 3).coerceAtMost(7))
+        onActivityEvent?.invoke("Inspecting ${limitedCandidates.size} candidate webpage(s) via $providerUsed...")
         val fetchResults = coroutineScope {
-            limitedCandidates.map { url ->
-                async { fetchSinglePage(url) }
+            limitedCandidates.map { hit ->
+                async { hit to fetchSinglePage(hit.url, hit.providerName) }
             }.awaitAll()
         }
 
         val docs = mutableListOf<WebSourceDocument>()
-        for (res in fetchResults) {
+        for ((hit, res) in fetchResults) {
             when (res) {
-                is FetchOutcome.Success -> if (docs.size < maxSources) docs.add(res.doc)
-                is FetchOutcome.Skipped -> skipped.add(SkippedSource(res.url, res.reason))
+                is FetchOutcome.Success -> if (docs.size < maxSources) {
+                    val mergedDate = res.doc.publishedDate.ifBlank { hit.publishedDate }
+                    docs.add(res.doc.copy(publishedDate = mergedDate, providerUsed = hit.providerName))
+                }
+                is FetchOutcome.Skipped -> {
+                    // If a search API already gave us a verified snippet when the host blocked scrapers, keep honest note + snippet if substantial
+                    if (hit.snippetHint.length >= 60 && docs.size < maxSources && hit.providerName != "DuckDuckGo") {
+                        docs.add(
+                            WebSourceDocument(
+                                url = hit.url,
+                                title = hit.titleHint.ifBlank { hit.url },
+                                retrievedFacts = listOf("${hit.snippetHint} (Full page restricted: ${res.reason})"),
+                                snippet = hit.snippetHint.take(240),
+                                publishedDate = hit.publishedDate,
+                                providerUsed = "${hit.providerName} (snippet)"
+                            )
+                        )
+                    } else {
+                        skipped.add(SkippedSource(res.url, res.reason))
+                    }
+                }
             }
         }
 
         WebResearchReport(
             query = cleanQuery,
             sources = docs,
-            skippedSources = skipped
+            skippedSources = skipped,
+            searchProviderUsed = providerUsed
         )
     }
 
     suspend fun readUrl(url: String): FetchOutcome = withContext(Dispatchers.IO) {
-        fetchSinglePage(url)
+        fetchSinglePage(url, "Direct URL")
     }
 
     sealed class FetchOutcome {
         data class Success(val doc: WebSourceDocument) : FetchOutcome()
         data class Skipped(val url: String, val reason: String) : FetchOutcome()
+    }
+
+    private fun discoverSearchCandidates(
+        query: String,
+        limit: Int,
+        skipped: MutableList<SkippedSource>,
+        onActivityEvent: ((String) -> Unit)?
+    ): Pair<String, List<SearchCandidateHit>> {
+        // Skip API providers during unit tests overriding searchEndpointUrl
+        val usingCustomTestEndpoint = searchEndpointUrl != DEFAULT_SEARCH_URL
+
+        if (!usingCustomTestEndpoint && searchSettings != null) {
+            val tavilyKey = searchSettings.getTavilyApiKey()
+            if (!tavilyKey.isNullOrBlank()) {
+                onActivityEvent?.invoke("Querying Tavily Search API for \"$query\"...")
+                val tavilyRes = runCatching { queryTavilyApi(tavilyKey, query, limit) }
+                if (tavilyRes.isSuccess && tavilyRes.getOrThrow().isNotEmpty()) {
+                    return "Tavily Search API" to tavilyRes.getOrThrow()
+                } else if (tavilyRes.isFailure) {
+                    val err = SecretRedactor.redact(tavilyRes.exceptionOrNull()?.message ?: "error")
+                    skipped.add(SkippedSource("https://api.tavily.com/search", "Tavily unavailable ($err); falling back"))
+                    onActivityEvent?.invoke("Tavily unavailable; checking next search provider...")
+                }
+            }
+
+            val braveKey = searchSettings.getBraveApiKey()
+            if (!braveKey.isNullOrBlank()) {
+                onActivityEvent?.invoke("Querying Brave Search API for \"$query\"...")
+                val braveRes = runCatching { queryBraveApi(braveKey, query, limit) }
+                if (braveRes.isSuccess && braveRes.getOrThrow().isNotEmpty()) {
+                    return "Brave Search API" to braveRes.getOrThrow()
+                } else if (braveRes.isFailure) {
+                    val err = SecretRedactor.redact(braveRes.exceptionOrNull()?.message ?: "error")
+                    skipped.add(SkippedSource("https://api.search.brave.com", "Brave Search unavailable ($err); falling back"))
+                    onActivityEvent?.invoke("Brave Search unavailable; falling back to DuckDuckGo...")
+                }
+            }
+        }
+
+        onActivityEvent?.invoke("Searching DuckDuckGo HTML for \"$query\"...")
+        val urls = runCatching { querySearchEngine(query, limit) }
+            .onFailure { err ->
+                skipped.add(
+                    SkippedSource(
+                        url = searchEndpointUrl,
+                        reason = "Search endpoint unavailable: ${SecretRedactor.redact(err.message ?: "error")}"
+                    )
+                )
+            }
+            .getOrDefault(emptyList())
+        return "DuckDuckGo / Jsoup" to urls.map { SearchCandidateHit(url = it, providerName = "DuckDuckGo") }
+    }
+
+    private fun queryTavilyApi(apiKey: String, query: String, limit: Int): List<SearchCandidateHit> {
+        val body = buildJsonObject {
+            put("api_key", apiKey)
+            put("query", query)
+            put("search_depth", "basic")
+            put("max_results", limit.coerceIn(1, 10))
+            put("include_answer", false)
+        }
+        val req = Request.Builder()
+            .url("https://api.tavily.com/search")
+            .header("Content-Type", "application/json")
+            .header("User-Agent", USER_AGENT)
+            .post(body.toString().toRequestBody("application/json; charset=utf-8".toMediaType()))
+            .build()
+
+        executeWithSafeRedirects(req).use { res ->
+            val raw = res.body?.string().orEmpty()
+            if (!res.isSuccessful) {
+                throw IOException("Tavily returned HTTP ${res.code}")
+            }
+            val root = json.parseToJsonElement(raw).jsonObject
+            val results = root["results"]?.jsonArray ?: return emptyList()
+            val hits = mutableListOf<SearchCandidateHit>()
+            for (el in results) {
+                val obj = el.jsonObject
+                val url = obj["url"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+                if (url.startsWith("http://") || url.startsWith("https://")) {
+                    hits.add(
+                        SearchCandidateHit(
+                            url = url,
+                            titleHint = obj["title"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+                            snippetHint = obj["content"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+                            publishedDate = obj["published_date"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+                            providerName = "Tavily"
+                        )
+                    )
+                }
+            }
+            return hits
+        }
+    }
+
+    private fun queryBraveApi(apiKey: String, query: String, limit: Int): List<SearchCandidateHit> {
+        val encoded = URLEncoder.encode(query, Charsets.UTF_8.name())
+        val req = Request.Builder()
+            .url("https://api.search.brave.com/res/v1/web/search?q=$encoded&count=${limit.coerceIn(1, 10)}")
+            .header("Accept", "application/json")
+            .header("X-Subscription-Token", apiKey)
+            .header("User-Agent", USER_AGENT)
+            .get()
+            .build()
+
+        executeWithSafeRedirects(req).use { res ->
+            val raw = res.body?.string().orEmpty()
+            if (!res.isSuccessful) {
+                throw IOException("Brave returned HTTP ${res.code}")
+            }
+            val root = json.parseToJsonElement(raw).jsonObject
+            val results = root["web"]?.jsonObject?.get("results")?.jsonArray ?: return emptyList()
+            val hits = mutableListOf<SearchCandidateHit>()
+            for (el in results) {
+                val obj = el.jsonObject
+                val url = obj["url"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+                if (url.startsWith("http://") || url.startsWith("https://")) {
+                    hits.add(
+                        SearchCandidateHit(
+                            url = url,
+                            titleHint = obj["title"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+                            snippetHint = obj["description"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+                            publishedDate = obj["age"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+                            providerName = "Brave Search"
+                        )
+                    )
+                }
+            }
+            return hits
+        }
     }
 
     private fun querySearchEngine(query: String, limit: Int): List<String> {
@@ -164,7 +348,7 @@ class WebResearchEngine(
         }
     }
 
-    private fun fetchSinglePage(rawUrl: String): FetchOutcome {
+    private fun fetchSinglePage(rawUrl: String, providerUsed: String): FetchOutcome {
         val trimmed = rawUrl.trim()
         val uri = runCatching { URI(trimmed) }.getOrNull()
             ?: return FetchOutcome.Skipped(trimmed, "Malformed URL")
@@ -222,7 +406,7 @@ class WebResearchEngine(
                     )
                 }
 
-                val parsed = parseHtmlToDocument(trimmed, bodyString)
+                val parsed = parseHtmlToDocument(trimmed, bodyString, providerUsed)
                 if (parsed.retrievedFacts.isEmpty()) {
                     FetchOutcome.Skipped(trimmed, "No readable text extracted from page")
                 } else {
@@ -236,8 +420,9 @@ class WebResearchEngine(
         }
     }
 
-    private fun parseHtmlToDocument(url: String, html: String): WebSourceDocument {
+    private fun parseHtmlToDocument(url: String, html: String, providerUsed: String): WebSourceDocument {
         val doc = Jsoup.parse(html, url)
+        val publishedDate = extractPublishedDate(doc, html)
         doc.select("script, style, noscript, nav, footer, aside, svg, form").remove()
 
         val title = doc.title().trim().ifEmpty { url }
@@ -270,8 +455,32 @@ class WebResearchEngine(
             url = url,
             title = title,
             retrievedFacts = facts,
-            snippet = snippet
+            snippet = snippet,
+            publishedDate = publishedDate,
+            providerUsed = providerUsed
         )
+    }
+
+    private fun extractPublishedDate(doc: org.jsoup.nodes.Document, rawHtml: String): String {
+        val metaCandidates = listOf(
+            "meta[property=article:published_time]",
+            "meta[property=og:updated_time]",
+            "meta[name=pubdate]",
+            "meta[name=publishdate]",
+            "meta[name=date]"
+        )
+        for (selector in metaCandidates) {
+            val content = doc.selectFirst(selector)?.attr("content")?.trim()
+            if (!content.isNullOrBlank()) {
+                return content.take(24)
+            }
+        }
+        val timeEl = doc.selectFirst("time[datetime]")?.attr("datetime")?.trim()
+        if (!timeEl.isNullOrBlank()) {
+            return timeEl.take(24)
+        }
+        val jsonLdMatch = Regex(""""datePublished"\s*:\s*"([^"]{4,30})"""").find(rawHtml)
+        return jsonLdMatch?.groupValues?.getOrNull(1)?.trim().orEmpty().take(24)
     }
 
     private fun fetchRobotsPolicy(uri: URI): RobotsPolicy {
@@ -365,13 +574,11 @@ class WebResearchEngine(
         if (bytes.size == 4) {
             val b0 = bytes[0].toInt() and 0xFF
             val b1 = bytes[1].toInt() and 0xFF
-            // 0.0.0.0/8 ("this network"), 100.64.0.0/10 (CGNAT), 169.254.0.0/16 (metadata/link-local)
             if (b0 == 0 || (b0 == 100 && b1 in 64..127) || (b0 == 169 && b1 == 254)) {
                 return false
             }
         } else if (bytes.size == 16) {
             val b0 = bytes[0].toInt() and 0xFF
-            // IPv6 Unique Local Addresses fc00::/7
             if ((b0 and 0xFE) == 0xFC) {
                 return false
             }
@@ -440,7 +647,6 @@ class WebResearchEngine(
                         }
                     }
                 }
-                // More specific bot rules take precedence if declared; otherwise wildcard applies
                 val effective = if (botRules.isNotEmpty()) botRules else starRules
                 return RobotsPolicy(effective)
             }

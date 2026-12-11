@@ -260,20 +260,23 @@ class OpenAiCompatibleClient(
                                     AiRole.TOOL -> "tool"
                                 }
                             )
-                            if (msg.imageBase64Jpeg != null && msg.role == AiRole.USER) {
+                            val images = msg.allImagesBase64()
+                            if (images.isNotEmpty() && msg.role == AiRole.USER) {
                                 put(
                                     "content",
                                     buildJsonArray {
                                         add(buildJsonObject {
                                             put("type", "text")
-                                            put("text", msg.content)
+                                            put("text", msg.content.ifBlank { "Analyze these attached image(s)." })
                                         })
-                                        add(buildJsonObject {
-                                            put("type", "image_url")
-                                            put("image_url", buildJsonObject {
-                                                put("url", "data:image/jpeg;base64,${msg.imageBase64Jpeg}")
+                                        images.forEach { b64 ->
+                                            add(buildJsonObject {
+                                                put("type", "image_url")
+                                                put("image_url", buildJsonObject {
+                                                    put("url", "data:image/jpeg;base64,$b64")
+                                                })
                                             })
-                                        })
+                                        }
                                     }
                                 )
                             } else {

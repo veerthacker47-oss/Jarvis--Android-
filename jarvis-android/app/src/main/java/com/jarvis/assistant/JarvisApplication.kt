@@ -26,7 +26,10 @@ class JarvisApplication : Application() {
         appScope.launch {
             runCatching {
                 val repo = AssistantPersistenceRepository(this@JarvisApplication)
-                AutonomousTaskScheduler(this@JarvisApplication).sweepAndRescheduleAfterBootOrRestart(repo)
+                com.jarvis.assistant.scheduling.TimerScheduler(this@JarvisApplication).sweepAndRecoverTimers(repo)
+                val taskScheduler = AutonomousTaskScheduler(this@JarvisApplication)
+                taskScheduler.enqueuePeriodicRecoveryWorker()
+                taskScheduler.sweepAndRescheduleAfterBootOrRestart(repo)
             }
         }
     }

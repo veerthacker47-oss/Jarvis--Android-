@@ -108,6 +108,10 @@ class AgentRegistryAndSandboxTest {
                 AgentRegistry.ID_WHATSAPP,
                 registry.matchAgentForUserCommand("Send a WhatsApp message to Alex")?.id
             )
+            // Screen-reading questions mentioning WhatsApp or Instagram must NOT launch those apps
+            assertNull(registry.matchAgentForUserCommand("What is on my WhatsApp screen?"))
+            assertNull(registry.matchAgentForUserCommand("Read my Instagram screen and summarize"))
+
             assertEquals(
                 custom.id,
                 registry.matchAgentForUserCommand("Ask Travel Planner to check flights")?.id

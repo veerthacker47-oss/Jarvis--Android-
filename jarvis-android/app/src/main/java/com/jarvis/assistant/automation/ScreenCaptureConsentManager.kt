@@ -38,6 +38,12 @@ object ScreenCaptureConsentManager {
     private val _consentGranted = MutableStateFlow(false)
     val consentGranted: StateFlow<Boolean> = _consentGranted.asStateFlow()
 
+    private val _needsReauth = MutableStateFlow(false)
+    val needsReauth: StateFlow<Boolean> = _needsReauth.asStateFlow()
+
+    private val _lastStatusMessage = MutableStateFlow<String?>(null)
+    val lastStatusMessage: StateFlow<String?> = _lastStatusMessage.asStateFlow()
+
     @Volatile
     private var resultCode: Int? = null
 
@@ -54,8 +60,11 @@ object ScreenCaptureConsentManager {
             resultCode = resCode
             consentData = data
             _consentGranted.value = true
+            _needsReauth.value = false
+            _lastStatusMessage.value = "MediaProjection authorized for next capture frame."
         } else {
             clearConsent()
+            _lastStatusMessage.value = "Screen capture permission was not granted."
         }
     }
 
@@ -63,20 +72,29 @@ object ScreenCaptureConsentManager {
         resultCode = null
         consentData = null
         _consentGranted.value = false
+        _needsReauth.value = false
     }
 
     internal fun consumeToken(): Pair<Int, Intent>? {
         val code = resultCode ?: return null
         val intent = consentData ?: return null
-        // Single-use on Android 14+: clear after claiming so user re-confirms if revoked
-        clearConsent()
+        // Single-use on Android 14+: clear after claiming so user re-confirms cleanly
+        resultCode = null
+        consentData = null
+        _consentGranted.value = false
+        _needsReauth.value = true
+        _lastStatusMessage.value = "Single-use capture token used; re-authorize Screen Capture if another fallback frame is needed."
         return code to intent
     }
 
     suspend fun captureSingleFrame(context: Context): ScreenshotOutcome = withContext(Dispatchers.Main) {
         val token = consumeToken()
             ?: return@withContext ScreenshotOutcome.Unavailable(
-                "MediaProjection screen capture consent has not been granted for this session."
+                if (_needsReauth.value) {
+                    "Single-use MediaProjection screen capture permission expired after the previous frame; tap Authorize Session to re-grant."
+                } else {
+                    "MediaProjection screen capture consent has not been granted for this session."
+                }
             )
 
         val ready = CompletableDeferred<Service>()

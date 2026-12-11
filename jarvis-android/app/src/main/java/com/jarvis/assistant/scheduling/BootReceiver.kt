@@ -26,7 +26,8 @@ class BootReceiver : BroadcastReceiver() {
                     action = action,
                     repository = AssistantPersistenceRepository(appContext),
                     scheduler = ReminderScheduler(appContext),
-                    taskScheduler = AutonomousTaskScheduler(appContext)
+                    taskScheduler = AutonomousTaskScheduler(appContext),
+                    timerScheduler = TimerScheduler(appContext)
                 )
             } finally {
                 pendingResult.finish()
@@ -47,13 +48,17 @@ class BootReceiver : BroadcastReceiver() {
             repository: AssistantPersistenceRepository,
             scheduler: ReminderScheduler,
             nowMs: Long = System.currentTimeMillis(),
-            taskScheduler: AutonomousTaskScheduler? = null
+            taskScheduler: AutonomousTaskScheduler? = null,
+            timerScheduler: TimerScheduler? = null
         ): RecoverySummary? {
             if (action !in SUPPORTED_ACTIONS) return null
             val summary = scheduler.sweepAndReschedule(repository, nowMs)
             runCatching { scheduler.ensurePeriodicMaintenance() }
             runCatching {
                 taskScheduler?.sweepAndRescheduleAfterBootOrRestart(repository, nowMs)
+            }
+            runCatching {
+                timerScheduler?.sweepAndRecoverTimers(repository, nowMs)
             }
             return summary
         }

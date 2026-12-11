@@ -190,7 +190,8 @@ class GeminiClient(
                 request.messages.forEach { msg ->
                     val role = when (msg.role) {
                         AiRole.ASSISTANT -> "model"
-                        AiRole.USER, AiRole.TOOL, AiRole.SYSTEM -> "user"
+                        AiRole.TOOL -> "user"
+                        AiRole.USER, AiRole.SYSTEM -> "user"
                     }
                     add(
                         buildJsonObject {
@@ -198,21 +199,56 @@ class GeminiClient(
                             put(
                                 "parts",
                                 buildJsonArray {
-                                    if (msg.content.isNotBlank()) {
-                                        add(buildJsonObject { put("text", msg.content) })
-                                    }
-                                    if (msg.imageBase64Jpeg != null) {
+                                    if (msg.role == AiRole.TOOL && !msg.toolName.isNullOrBlank()) {
                                         add(
                                             buildJsonObject {
                                                 put(
-                                                    "inlineData",
+                                                    "functionResponse",
                                                     buildJsonObject {
-                                                        put("mimeType", "image/jpeg")
-                                                        put("data", msg.imageBase64Jpeg)
+                                                        put("name", msg.toolName)
+                                                        put(
+                                                            "response",
+                                                            buildJsonObject {
+                                                                put("result", msg.content)
+                                                            }
+                                                        )
                                                     }
                                                 )
                                             }
                                         )
+                                    } else {
+                                        if (msg.content.isNotBlank()) {
+                                            add(buildJsonObject { put("text", msg.content) })
+                                        }
+                                        msg.toolCalls.forEach { tc ->
+                                            val parsedArgs = runCatching {
+                                                json.parseToJsonElement(tc.argumentsJson).jsonObject
+                                            }.getOrElse { buildJsonObject {} }
+                                            add(
+                                                buildJsonObject {
+                                                    put(
+                                                        "functionCall",
+                                                        buildJsonObject {
+                                                            put("name", tc.name)
+                                                            put("args", parsedArgs)
+                                                        }
+                                                    )
+                                                }
+                                            )
+                                        }
+                                        msg.allImagesBase64().forEach { b64 ->
+                                            add(
+                                                buildJsonObject {
+                                                    put(
+                                                        "inlineData",
+                                                        buildJsonObject {
+                                                            put("mimeType", "image/jpeg")
+                                                            put("data", b64)
+                                                        }
+                                                    )
+                                                }
+                                            )
+                                        }
                                     }
                                 }
                             )

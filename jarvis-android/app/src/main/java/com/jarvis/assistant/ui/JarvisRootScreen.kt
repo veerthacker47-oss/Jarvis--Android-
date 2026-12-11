@@ -44,6 +44,7 @@ import com.jarvis.assistant.ui.assistant.MemoryNotesRemindersSheet
 import com.jarvis.assistant.ui.components.SensitiveActionDialog
 import com.jarvis.assistant.ui.home.ConversationsSheet
 import com.jarvis.assistant.ui.home.JarvisHomeScreen
+import com.jarvis.assistant.ui.live.LiveVisionVoiceSheet
 import com.jarvis.assistant.ui.onboarding.ApiOnboardingScreen
 import com.jarvis.assistant.ui.settings.PermissionWizardSheet
 import com.jarvis.assistant.ui.settings.SettingsAndApiSheet
@@ -60,8 +61,12 @@ fun JarvisRootScreen(
     uiState: JarvisUiState,
     viewModel: JarvisMainViewModel,
     onRequestMicrophonePermission: () -> Unit,
+    onRequestCameraPermission: () -> Unit,
     onRequestNotificationPermission: () -> Unit,
-    onRequestScreenCaptureConsent: () -> Unit
+    onRequestScreenCaptureConsent: () -> Unit,
+    onPickImages: () -> Unit,
+    onPickVideo: () -> Unit,
+    onCaptureCameraPhoto: () -> Unit
 ) {
     if (uiState.showOnboarding) {
         ApiOnboardingScreen(
@@ -116,6 +121,12 @@ fun JarvisRootScreen(
             onVoicePress = viewModel::onVoiceButtonPressed,
             onInterruptTurn = viewModel::interruptCurrentTurn,
             onDismissNotice = viewModel::clearStatusNotice,
+            onPickImages = onPickImages,
+            onPickVideo = onPickVideo,
+            onCaptureCameraPhoto = onCaptureCameraPhoto,
+            onRemoveAttachment = viewModel::removePendingAttachment,
+            onRetryImageGeneration = viewModel::retryImageGeneration,
+            onCancelTimer = viewModel::cancelTimer,
             listState = homeListState
         )
 
@@ -185,6 +196,7 @@ fun JarvisRootScreen(
                         uiState = uiState,
                         viewModel = viewModel,
                         onRequestMicPermission = onRequestMicrophonePermission,
+                        onRequestCameraPermission = onRequestCameraPermission,
                         onRequestNotificationPermission = onRequestNotificationPermission,
                         onRequestScreenCaptureConsent = onRequestScreenCaptureConsent,
                         onClose = viewModel::navigateBackInApp
@@ -194,10 +206,22 @@ fun JarvisRootScreen(
                         uiState = uiState,
                         viewModel = viewModel,
                         onRequestMicPermission = onRequestMicrophonePermission,
+                        onRequestCameraPermission = onRequestCameraPermission,
                         onRequestNotificationPermission = onRequestNotificationPermission,
                         onRequestScreenCaptureConsent = onRequestScreenCaptureConsent,
                         onClose = viewModel::navigateBackInApp,
                         listState = wizardListState
+                    )
+
+                    ActiveModal.LIVE_VISION_VOICE -> LiveVisionVoiceSheet(
+                        uiState = uiState,
+                        onRequestCameraPermission = onRequestCameraPermission,
+                        onRequestMicPermission = onRequestMicrophonePermission,
+                        onUpdateLatestFrame = viewModel::updateLiveCameraFrame,
+                        onTalkOrBargeIn = viewModel::onVoiceButtonPressed,
+                        onDescribeCurrentFrame = viewModel::describeLiveCameraFrameNow,
+                        onInterrupt = viewModel::interruptCurrentTurn,
+                        onClose = viewModel::navigateBackInApp
                     )
                 }
             }

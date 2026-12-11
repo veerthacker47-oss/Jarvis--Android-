@@ -20,6 +20,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
@@ -75,6 +76,7 @@ fun SettingsAndApiSheet(
     uiState: JarvisUiState,
     viewModel: JarvisMainViewModel,
     onRequestMicPermission: () -> Unit,
+    onRequestCameraPermission: () -> Unit,
     onRequestNotificationPermission: () -> Unit,
     onRequestScreenCaptureConsent: () -> Unit,
     onClose: () -> Unit
@@ -83,6 +85,7 @@ fun SettingsAndApiSheet(
     var editingProvider by remember { mutableStateOf<ProviderConfig?>(null) }
     var showProviderDialog by remember { mutableStateOf(false) }
     var addKeyProviderId by remember { mutableStateOf<String?>(null) }
+    var searchKeyTarget by remember { mutableStateOf<String?>(null) }
 
     Column(
         modifier = Modifier
@@ -153,6 +156,13 @@ fun SettingsAndApiSheet(
             SettingsTab.PROVIDERS -> ProvidersSection(
                 providers = uiState.providers,
                 testingProviderId = uiState.testingProviderId,
+                tavilyConfigured = uiState.tavilyConfigured,
+                braveConfigured = uiState.braveConfigured,
+                searchModeSummary = uiState.searchModeSummary,
+                onConfigureTavily = { searchKeyTarget = "Tavily" },
+                onClearTavily = viewModel::clearTavilySearchKey,
+                onConfigureBrave = { searchKeyTarget = "Brave" },
+                onClearBrave = viewModel::clearBraveSearchKey,
                 onAddProvider = {
                     editingProvider = null
                     showProviderDialog = true
@@ -181,12 +191,15 @@ fun SettingsAndApiSheet(
             SettingsTab.PERMISSIONS -> PermissionsSection(
                 uiState = uiState,
                 onRequestMic = onRequestMicPermission,
+                onRequestCamera = onRequestCameraPermission,
                 onRequestNotifications = onRequestNotificationPermission,
                 onRequestScreenCapture = onRequestScreenCaptureConsent,
                 onRevokeScreenCapture = viewModel::revokeScreenCaptureConsent,
                 onToggleOverlay = viewModel::setOverlayEnabled,
                 onToggleNotificationReader = viewModel::setNotificationReaderEnabled,
                 onToggleContinuousAwareness = viewModel::setContinuousAwarenessEnabled,
+                onPauseAwareness = { viewModel.pauseContinuousAwareness() },
+                onResumeAwareness = viewModel::resumeContinuousAwareness,
                 onOpenWizard = { viewModel.openModal(ActiveModal.PERMISSION_WIZARD) },
                 onRefresh = viewModel::refreshPermissions,
                 modifier = Modifier.weight(1f)
@@ -201,6 +214,20 @@ fun SettingsAndApiSheet(
                 }
             )
         }
+        searchKeyTarget?.let { engineName ->
+            SearchKeyDialog(
+                engineName = engineName,
+                onDismiss = { searchKeyTarget = null },
+                onSave = { rawKey ->
+                    if (engineName == "Tavily") {
+                        viewModel.saveTavilySearchKey(rawKey)
+                    } else {
+                        viewModel.saveBraveSearchKey(rawKey)
+                    }
+                    searchKeyTarget = null
+                }
+            )
+        }
     }
 
     if (showProviderDialog) {
@@ -208,7 +235,7 @@ fun SettingsAndApiSheet(
             initial = editingProvider,
             nextPriority = uiState.providers.size + 1,
             onDismiss = { showProviderDialog = false },
-            onSave = { kind, name, endpoint, model, voiceModel, visionModel, reasoningModel, caps, priority, key, omniFallback ->
+            onSave = { kind, name, endpoint, model, voiceModel, visionModel, reasoningModel, imageGenModel, caps, priority, key, omniFallback ->
                 viewModel.saveProviderFromOnboardingOrSettings(
                     existingId = editingProvider?.id,
                     kind = kind,
@@ -221,7 +248,8 @@ fun SettingsAndApiSheet(
                     capabilities = caps,
                     priority = priority,
                     apiKeyInput = key,
-                    omniRouteFallback = omniFallback
+                    omniRouteFallback = omniFallback,
+                    imageGenerationModel = imageGenModel
                 )
                 showProviderDialog = false
             }
@@ -244,6 +272,13 @@ fun SettingsAndApiSheet(
 private fun ProvidersSection(
     providers: List<ProviderConfig>,
     testingProviderId: String?,
+    tavilyConfigured: Boolean,
+    braveConfigured: Boolean,
+    searchModeSummary: String,
+    onConfigureTavily: () -> Unit,
+    onClearTavily: () -> Unit,
+    onConfigureBrave: () -> Unit,
+    onClearBrave: () -> Unit,
     onAddProvider: () -> Unit,
     onEditProvider: (ProviderConfig) -> Unit,
     onTestProvider: (String) -> Unit,
@@ -276,26 +311,28 @@ private fun ProvidersSection(
 
         Spacer(modifier = Modifier.height(8.dp))
 
-        if (providers.isEmpty()) {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(12.dp))
-                    .background(JarvisColors.SurfaceDark)
-                    .border(1.dp, JarvisColors.Hairline, RoundedCornerShape(12.dp))
-                    .padding(16.dp)
-            ) {
-                Text(
-                    text = "No AI providers configured yet. Tap Add Provider to configure OpenAI, Groq, Gemini, Anthropic, OpenRouter, xAI/Grok, OmniRoute, or a custom OpenAI-compatible endpoint.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = JarvisColors.TextSecondary
-                )
-            }
-        } else {
-            LazyColumn(
-                modifier = Modifier.fillMaxSize(),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
+        LazyColumn(
+            modifier = Modifier.fillMaxSize(),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            if (providers.isEmpty()) {
+                item(key = "no-providers-placeholder") {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(JarvisColors.SurfaceDark)
+                            .border(1.dp, JarvisColors.Hairline, RoundedCornerShape(12.dp))
+                            .padding(16.dp)
+                    ) {
+                        Text(
+                            text = "No AI providers configured yet. Tap Add Provider to configure OpenAI, Groq, Gemini, Anthropic, OpenRouter, xAI/Grok, OmniRoute, or a custom OpenAI-compatible endpoint.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = JarvisColors.TextSecondary
+                        )
+                    }
+                }
+            } else {
                 items(providers, key = { it.id }) { provider ->
                     val isTesting = testingProviderId == provider.id
                     Column(
@@ -429,6 +466,113 @@ private fun ProvidersSection(
                     }
                 }
             }
+
+            item(key = "web-search-api-card") {
+                WebSearchProvidersCard(
+                    tavilyConfigured = tavilyConfigured,
+                    braveConfigured = braveConfigured,
+                    searchModeSummary = searchModeSummary,
+                    onConfigureTavily = onConfigureTavily,
+                    onClearTavily = onClearTavily,
+                    onConfigureBrave = onConfigureBrave,
+                    onClearBrave = onClearBrave
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun WebSearchProvidersCard(
+    tavilyConfigured: Boolean,
+    braveConfigured: Boolean,
+    searchModeSummary: String,
+    onConfigureTavily: () -> Unit,
+    onClearTavily: () -> Unit,
+    onConfigureBrave: () -> Unit,
+    onClearBrave: () -> Unit
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .background(JarvisColors.SurfaceDark)
+            .border(1.dp, JarvisColors.Hairline, RoundedCornerShape(12.dp))
+            .padding(12.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Text(
+            text = "NATIVE WEB SEARCH & DEEP RESEARCH",
+            style = MaterialTheme.typography.labelMedium,
+            color = JarvisColors.AccentIce
+        )
+        Text(
+            text = "Active Routing: $searchModeSummary",
+            style = MaterialTheme.typography.bodySmall,
+            color = JarvisColors.TextPrimary
+        )
+        Text(
+            text = "Optional API keys improve freshness & published-date citations. Stored encrypted in Android Keystore. Without keys, DuckDuckGo/Jsoup fallback stays active.",
+            style = MaterialTheme.typography.labelSmall,
+            color = JarvisColors.TextMuted
+        )
+
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(8.dp))
+                .background(JarvisColors.SurfaceElevated)
+                .padding(horizontal = 10.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text("Tavily Search API", style = MaterialTheme.typography.titleMedium, color = JarvisColors.TextPrimary)
+                Text(
+                    text = if (tavilyConfigured) "Encrypted key saved" else "Not configured",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = if (tavilyConfigured) JarvisColors.StatusPositive else JarvisColors.TextMuted
+                )
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                TextButton(onClick = onConfigureTavily) {
+                    Text(if (tavilyConfigured) "Replace" else "Add Key", color = JarvisColors.AccentSilver)
+                }
+                if (tavilyConfigured) {
+                    TextButton(onClick = onClearTavily) {
+                        Text("Remove", color = JarvisColors.StatusDanger)
+                    }
+                }
+            }
+        }
+
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(8.dp))
+                .background(JarvisColors.SurfaceElevated)
+                .padding(horizontal = 10.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text("Brave Search API", style = MaterialTheme.typography.titleMedium, color = JarvisColors.TextPrimary)
+                Text(
+                    text = if (braveConfigured) "Encrypted key saved" else "Not configured",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = if (braveConfigured) JarvisColors.StatusPositive else JarvisColors.TextMuted
+                )
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                TextButton(onClick = onConfigureBrave) {
+                    Text(if (braveConfigured) "Replace" else "Add Key", color = JarvisColors.AccentSilver)
+                }
+                if (braveConfigured) {
+                    TextButton(onClick = onClearBrave) {
+                        Text("Remove", color = JarvisColors.StatusDanger)
+                    }
+                }
+            }
         }
     }
 }
@@ -539,18 +683,22 @@ private fun VoiceToggleRow(
 private fun PermissionsSection(
     uiState: JarvisUiState,
     onRequestMic: () -> Unit,
+    onRequestCamera: () -> Unit,
     onRequestNotifications: () -> Unit,
     onRequestScreenCapture: () -> Unit,
     onRevokeScreenCapture: () -> Unit,
     onToggleOverlay: (Boolean) -> Unit,
     onToggleNotificationReader: (Boolean) -> Unit,
     onToggleContinuousAwareness: (Boolean) -> Unit,
+    onPauseAwareness: () -> Unit,
+    onResumeAwareness: () -> Unit,
     onOpenWizard: () -> Unit,
     onRefresh: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
     val p = uiState.permissions
+    val awarenessPaused = p.awarenessPausedUntilMs > System.currentTimeMillis()
 
     Column(
         modifier = modifier.verticalScroll(rememberScrollState()),
@@ -591,8 +739,15 @@ private fun PermissionsSection(
             onAction = onRequestMic
         )
         PermissionRow(
+            title = "Camera (CAMERA)",
+            reason = "Optional. Required for taking live camera photos in chat and Combined Live Vision + Voice mode.",
+            granted = p.cameraGranted,
+            actionLabel = "Grant",
+            onAction = onRequestCamera
+        )
+        PermissionRow(
             title = "Notifications (POST_NOTIFICATIONS)",
-            reason = "Required for active voice foreground notifications, reminders, and agent updates.",
+            reason = "Required for active voice foreground notifications, timers, reminders, and agent updates.",
             granted = p.notificationsGranted,
             actionLabel = "Grant",
             onAction = onRequestNotifications
@@ -621,11 +776,18 @@ private fun PermissionsSection(
         }
         PermissionRow(
             title = "Screen Capture (MediaProjection)",
-            reason = "Optional. Captures a single user-authorized frame for ML Kit OCR when Accessibility tree text is unavailable.",
+            reason = "Optional. Captures a single user-authorized frame for ML Kit OCR & Vision inspection when Accessibility tree text is unavailable.",
             granted = p.screenCaptureConsented,
             actionLabel = "Authorize",
             onAction = onRequestScreenCapture
         )
+        if (p.screenCaptureNeedsReauth) {
+            Text(
+                text = "Screen capture consent is single-use on Android; re-authorize when prompted for fresh OCR/vision inspection.",
+                style = MaterialTheme.typography.labelSmall,
+                color = JarvisColors.StatusWarning
+            )
+        }
         if (p.screenCaptureConsented) {
             OutlinedButton(onClick = onRevokeScreenCapture, modifier = Modifier.fillMaxWidth()) {
                 Text("Revoke Active Screen Capture Session", color = JarvisColors.StatusDanger)
@@ -633,7 +795,7 @@ private fun PermissionsSection(
         }
         PermissionRow(
             title = "Exact Alarms (SCHEDULE_EXACT_ALARM)",
-            reason = "Permits reminders and scheduled tasks to fire at exact requested times.",
+            reason = "Permits timers, reminders, and scheduled tasks to fire at exact requested times.",
             granted = p.exactAlarmAllowed,
             actionLabel = "Open Settings",
             onAction = { PermissionStatusChecker.openExactAlarmSettings(context) }
@@ -655,10 +817,40 @@ private fun PermissionsSection(
         }
         VoiceToggleRow(
             title = "Continuous Phone Awareness (${p.authorizedAwarenessPackages.size} apps)",
-            subtitle = "Opt-in background & foreground screen capture for authorized apps (Chrome, WhatsApp, Instagram). Configure apps & rules in Permission Wizard.",
+            subtitle = "Opt-in background & foreground screen awareness for authorized apps (One UI Home, Chrome, WhatsApp, Instagram). Configure apps & rules in Permission Wizard.",
             checked = p.continuousAwarenessEnabled,
             onCheckedChange = onToggleContinuousAwareness
         )
+        if (p.continuousAwarenessEnabled) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                if (awarenessPaused) {
+                    val mins = ((p.awarenessPausedUntilMs - System.currentTimeMillis()) / 60_000L).coerceAtLeast(1L)
+                    Text(
+                        text = "Awareness paused (${mins}m remaining)",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = JarvisColors.StatusWarning,
+                        modifier = Modifier.weight(1f)
+                    )
+                    OutlinedButton(onClick = onResumeAwareness) {
+                        Text("Resume Awareness", color = JarvisColors.PureWhite)
+                    }
+                } else {
+                    Text(
+                        text = "Awareness monitoring active",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = JarvisColors.StatusPositive,
+                        modifier = Modifier.weight(1f)
+                    )
+                    OutlinedButton(onClick = onPauseAwareness) {
+                        Text("Pause 1h", color = JarvisColors.AccentSilver)
+                    }
+                }
+            }
+        }
         PermissionRow(
             title = "Battery Optimization Exemption",
             reason = "Optional. Explains Samsung/Android 16 background policies for long-running voice sessions.",
@@ -719,6 +911,7 @@ private fun ProviderEditorDialog(
         voiceModel: String,
         visionModel: String,
         reasoningModel: String,
+        imageGenModel: String,
         capabilities: Set<ModelCapability>,
         priority: Int,
         apiKey: String?,
@@ -732,6 +925,7 @@ private fun ProviderEditorDialog(
     var voiceModel by remember(initial) { mutableStateOf(initial?.voiceModel.orEmpty()) }
     var visionModel by remember(initial) { mutableStateOf(initial?.visionModel.orEmpty()) }
     var reasoningModel by remember(initial) { mutableStateOf(initial?.reasoningModel.orEmpty()) }
+    var imageGenModel by remember(initial) { mutableStateOf(initial?.imageGenerationModel.orEmpty()) }
     var capabilities by remember(initial) {
         mutableStateOf(
             initial?.capabilities ?: setOf(ModelCapability.CHAT, ModelCapability.STREAMING, ModelCapability.TOOL_CALLING)
@@ -796,6 +990,7 @@ private fun ProviderEditorDialog(
                 OutlinedTextField(value = voiceModel, onValueChange = { voiceModel = it }, label = { Text("Voice Model ID (optional)") }, singleLine = true, colors = fieldColors, modifier = Modifier.fillMaxWidth())
                 OutlinedTextField(value = visionModel, onValueChange = { visionModel = it }, label = { Text("Vision Model ID (optional)") }, singleLine = true, colors = fieldColors, modifier = Modifier.fillMaxWidth())
                 OutlinedTextField(value = reasoningModel, onValueChange = { reasoningModel = it }, label = { Text("Reasoning Model ID (optional)") }, singleLine = true, colors = fieldColors, modifier = Modifier.fillMaxWidth())
+                OutlinedTextField(value = imageGenModel, onValueChange = { imageGenModel = it }, label = { Text("Image Generation Model ID (optional)") }, singleLine = true, colors = fieldColors, modifier = Modifier.fillMaxWidth())
                 OutlinedTextField(
                     value = apiKey,
                     onValueChange = { apiKey = it },
@@ -842,6 +1037,7 @@ private fun ProviderEditorDialog(
                             voiceModel,
                             visionModel,
                             reasoningModel,
+                            imageGenModel,
                             capabilities,
                             initial?.priority ?: nextPriority,
                             apiKey.takeIf { it.isNotBlank() },
@@ -966,6 +1162,63 @@ private fun ReplaceKeyDialog(
                     colors = ButtonDefaults.buttonColors(containerColor = JarvisColors.PureWhite, contentColor = JarvisColors.Obsidian)
                 ) {
                     Text("Update")
+                }
+            }
+        }
+    )
+}
+
+@Composable
+private fun SearchKeyDialog(
+    engineName: String,
+    onDismiss: () -> Unit,
+    onSave: (rawKey: String) -> Unit
+) {
+    var rawKey by remember { mutableStateOf("") }
+    val fieldColors = OutlinedTextFieldDefaults.colors(
+        focusedContainerColor = JarvisColors.SurfaceDark,
+        unfocusedContainerColor = JarvisColors.SurfaceDark,
+        focusedBorderColor = JarvisColors.AccentSilver,
+        unfocusedBorderColor = JarvisColors.Hairline,
+        focusedTextColor = JarvisColors.TextPrimary,
+        unfocusedTextColor = JarvisColors.TextPrimary
+    )
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = JarvisColors.SurfaceElevated,
+        title = {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Text("Configure $engineName Search Key", color = JarvisColors.TextPrimary, modifier = Modifier.weight(1f))
+                IconButton(onClick = onDismiss, modifier = Modifier.size(32.dp)) {
+                    Icon(Icons.Outlined.Close, contentDescription = "Close", tint = JarvisColors.TextSecondary)
+                }
+            }
+        },
+        text = {
+            OutlinedTextField(
+                value = rawKey,
+                onValueChange = { rawKey = it },
+                label = { Text("$engineName API Key") },
+                visualTransformation = PasswordVisualTransformation(),
+                singleLine = true,
+                keyboardOptions = KeyboardOptions.Default,
+                colors = fieldColors,
+                modifier = Modifier.fillMaxWidth()
+            )
+        },
+        confirmButton = {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedButton(onClick = onDismiss) { Text("Cancel", color = JarvisColors.TextSecondary) }
+                Button(
+                    onClick = { onSave(rawKey) },
+                    enabled = rawKey.isNotBlank(),
+                    colors = ButtonDefaults.buttonColors(containerColor = JarvisColors.PureWhite, contentColor = JarvisColors.Obsidian)
+                ) {
+                    Text("Save Encrypted")
                 }
             }
         }

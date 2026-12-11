@@ -5,17 +5,22 @@ import com.jarvis.assistant.domain.model.AgentRun
 import com.jarvis.assistant.domain.model.AssistantPhase
 import com.jarvis.assistant.domain.model.BrowserResearchHistoryEntry
 import com.jarvis.assistant.domain.model.CapturedKnowledgeItem
+import com.jarvis.assistant.domain.model.ChatAttachment
 import com.jarvis.assistant.domain.model.ChatConversation
 import com.jarvis.assistant.domain.model.CrossAppResearchGroup
 import com.jarvis.assistant.domain.model.ExecutionHistoryEntry
 import com.jarvis.assistant.domain.model.ExecutionReturnReport
+import com.jarvis.assistant.domain.model.MemoryCategory
 import com.jarvis.assistant.domain.model.MemoryEntry
+import com.jarvis.assistant.domain.model.ModelCapability
 import com.jarvis.assistant.domain.model.NoteEntry
 import com.jarvis.assistant.domain.model.PermissionSnapshot
 import com.jarvis.assistant.domain.model.ProviderConfig
 import com.jarvis.assistant.domain.model.ReminderEntry
+import com.jarvis.assistant.domain.model.ResearchActivitySummary
 import com.jarvis.assistant.domain.model.ScheduledTask
 import com.jarvis.assistant.domain.model.SensitiveActionRequest
+import com.jarvis.assistant.domain.model.TimerEntry
 import com.jarvis.assistant.domain.model.VoiceSettingsUi
 import com.jarvis.assistant.domain.model.WhatsAppActionLogEntry
 import com.jarvis.assistant.domain.model.WhatsAppWatchRule
@@ -30,7 +35,8 @@ enum class ActiveModal {
     TASK_PLANNER,
     TASK_REPORTS,
     SETTINGS_API,
-    PERMISSION_WIZARD
+    PERMISSION_WIZARD,
+    LIVE_VISION_VOICE
 }
 
 data class JarvisUiState(
@@ -40,14 +46,18 @@ data class JarvisUiState(
     val conversations: List<ChatConversation> = emptyList(),
     val activeConversationId: String = "",
     val composerText: String = "",
+    val pendingAttachments: List<ChatAttachment> = emptyList(),
     val providers: List<ProviderConfig> = emptyList(),
     val agents: List<AgentDefinition> = emptyList(),
     val agentRuns: List<AgentRun> = emptyList(),
     val agentDashboardExpanded: Boolean = false,
     val expandedRunId: String? = null,
     val memories: List<MemoryEntry> = emptyList(),
+    val memoryCategoryFilter: MemoryCategory? = null,
     val notes: List<NoteEntry> = emptyList(),
     val reminders: List<ReminderEntry> = emptyList(),
+    val timers: List<TimerEntry> = emptyList(),
+    val timerTickerEpochMs: Long = System.currentTimeMillis(),
     val scheduledTasks: List<ScheduledTask> = emptyList(),
     val browserResearchHistory: List<BrowserResearchHistoryEntry> = emptyList(),
     val capturedKnowledge: List<CapturedKnowledgeItem> = emptyList(),
@@ -68,7 +78,12 @@ data class JarvisUiState(
     val activeTimeZoneLabel: String = IstTime.DISPLAY_LABEL,
     val statusNotice: String? = null,
     val liveVoicePartial: String = "",
-    val testingProviderId: String? = null
+    val activeResearchSummary: ResearchActivitySummary? = null,
+    val activeImageGenPrompt: String? = null,
+    val testingProviderId: String? = null,
+    val tavilyConfigured: Boolean = false,
+    val braveConfigured: Boolean = false,
+    val searchModeSummary: String = "DuckDuckGo HTML / Jsoup fallback"
 ) {
     val activeConversation: ChatConversation?
         get() = conversations.firstOrNull { it.id == activeConversationId } ?: conversations.firstOrNull()
@@ -79,6 +94,29 @@ data class JarvisUiState(
     val activeScheduledTasksCount: Int
         get() = scheduledTasks.count { !it.status.isTerminal }
 
+    val runningScheduledTasksCount: Int
+        get() = scheduledTasks.count { it.status == com.jarvis.assistant.domain.model.AutonomousTaskStatus.RUNNING }
+
+    val waitingNetworkTasksCount: Int
+        get() = scheduledTasks.count { it.status == com.jarvis.assistant.domain.model.AutonomousTaskStatus.WAITING_NETWORK }
+
+    val interruptedOrPausedTasksCount: Int
+        get() = scheduledTasks.count {
+            it.status == com.jarvis.assistant.domain.model.AutonomousTaskStatus.INTERRUPTED ||
+                it.status == com.jarvis.assistant.domain.model.AutonomousTaskStatus.PAUSED
+        }
+
+    val queuedOrScheduledTasksCount: Int
+        get() = scheduledTasks.count {
+            it.status == com.jarvis.assistant.domain.model.AutonomousTaskStatus.PENDING ||
+                it.status == com.jarvis.assistant.domain.model.AutonomousTaskStatus.SCHEDULED ||
+                it.status == com.jarvis.assistant.domain.model.AutonomousTaskStatus.WAITING_RESOURCE ||
+                it.status == com.jarvis.assistant.domain.model.AutonomousTaskStatus.WAITING_DEPENDENCY
+        }
+
+    val failedScheduledTasksCount: Int
+        get() = scheduledTasks.count { it.status == com.jarvis.assistant.domain.model.AutonomousTaskStatus.FAILED }
+
     val unreadTaskCompletionsCount: Int
         get() = returnReport?.unreadCompletionCount ?: 0
 
@@ -87,6 +125,18 @@ data class JarvisUiState(
 
     val hasConfiguredProvider: Boolean
         get() = providers.any { it.enabled && it.keys.any { key -> key.enabled } }
+
+    val hasVisionCapability: Boolean
+        get() = providers.any { it.enabled && it.keys.any { k -> k.enabled } && ModelCapability.VISION in it.capabilities }
+
+    val hasImageGenCapability: Boolean
+        get() = providers.any {
+            it.enabled && it.keys.any { k -> k.enabled } &&
+                (ModelCapability.IMAGE_GENERATION in it.capabilities || it.imageGenerationModel.isNotBlank())
+        }
+
+    val activeTimersCount: Int
+        get() = timers.count { !it.completed && !it.cancelled }
 
     val missedRemindersCount: Int
         get() = reminders.count { it.missed && !it.completed && !it.cancelled }

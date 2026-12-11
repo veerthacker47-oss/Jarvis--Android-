@@ -127,6 +127,32 @@ class AgentRegistry(
             }
         }
 
+        // Never treat screen-inspection or on-screen action requests as an app launch command,
+        // even if the prompt names the app currently open (e.g. "what's on my WhatsApp screen?").
+        if (isCurrentScreenInspectionOrAction(lower)) {
+            return null
+        }
+
+        val hasExplicitWhatsAppWorkflow = (lower.contains("whatsapp") && (
+            lower.contains("send") ||
+                lower.contains("message") ||
+                lower.contains("reply") ||
+                lower.contains("draft") ||
+                lower.contains("open whatsapp") ||
+                lower.contains("launch whatsapp") ||
+                lower.contains("chat with")
+            ))
+
+        val hasExplicitInstagramWorkflow = (lower.contains("instagram") && (
+            lower.contains("open instagram") ||
+                lower.contains("launch instagram") ||
+                lower.contains("post ") ||
+                lower.contains("share ") ||
+                lower.contains("send ") ||
+                lower.contains("dm ") ||
+                lower.contains("message ")
+            ))
+
         // 2. Explicit command intent routing to built-in specialists
         return when {
             lower.contains("tradingview") ||
@@ -136,7 +162,7 @@ class AgentRegistry(
                     ?: enabledAgents.firstOrNull { it.id == ID_BROWSER }
 
             lower.contains("ai news") ||
-                (lower.contains("latest") && lower.contains("ai")) ->
+                (lower.contains("latest") && lower.contains("ai") && lower.startsWith("research")) ->
                 enabledAgents.firstOrNull { it.id == ID_AI_NEWS }
                     ?: enabledAgents.firstOrNull { it.id == ID_RESEARCH }
 
@@ -153,10 +179,7 @@ class AgentRegistry(
             lower.startsWith("research ") ||
                 lower.contains("research online") ||
                 lower.contains("research the ") ||
-                lower.contains("compare sources") ||
-                lower.contains("search the web") ||
-                lower.contains("search online for") ||
-                lower.contains("look up online") ->
+                lower.contains("compare sources") ->
                 enabledAgents.firstOrNull { it.id == ID_RESEARCH }
 
             lower.startsWith("open website ") ||
@@ -172,15 +195,16 @@ class AgentRegistry(
                 enabledAgents.firstOrNull { it.id == ID_WHATSAPP_AWARENESS }
                     ?: enabledAgents.firstOrNull { it.id == ID_WHATSAPP }
 
-            lower.contains("whatsapp") ->
+            hasExplicitWhatsAppWorkflow ->
                 enabledAgents.firstOrNull { it.id == ID_WHATSAPP }
 
             lower.contains("instagram reel") ||
-                lower.contains("reels") ->
+                lower.contains("research reels") ||
+                lower.contains("watch reels") ->
                 enabledAgents.firstOrNull { it.id == ID_INSTAGRAM_RESEARCH }
                     ?: enabledAgents.firstOrNull { it.id == ID_INSTAGRAM }
 
-            lower.contains("instagram") ->
+            hasExplicitInstagramWorkflow ->
                 enabledAgents.firstOrNull { it.id == ID_INSTAGRAM }
 
             lower.contains("cross-app") ||
@@ -201,14 +225,48 @@ class AgentRegistry(
                 enabledAgents.firstOrNull { it.id == ID_FILES }
                     ?: enabledAgents.firstOrNull { ToolId.NOTES_MEMORY in it.allowedTools }
 
-            lower.contains("on my screen") ||
-                lower.contains("read screen") ||
-                lower.contains("what is on screen") ||
-                lower.startsWith("open app ") ->
+            lower.startsWith("open app ") ||
+                lower.startsWith("launch app ") ->
                 enabledAgents.firstOrNull { it.id == ID_PHONE_OPERATOR }
 
             else -> null
         }
+    }
+
+    private fun isCurrentScreenInspectionOrAction(lower: String): Boolean {
+        val screenMarkers = listOf(
+            "on screen",
+            "on my screen",
+            "this screen",
+            "current screen",
+            "my screen",
+            "read screen",
+            "describe screen",
+            "explain screen",
+            "check screen",
+            "inspect screen",
+            "summarize screen",
+            "see screen",
+            "look at screen",
+            "what's on screen",
+            "what is on screen",
+            "what's open",
+            "currently open",
+            "in front of me"
+        )
+        if (screenMarkers.any { lower.contains(it) }) return true
+        return lower.contains("screen") && (
+            lower.contains("what") ||
+                lower.contains("read") ||
+                lower.contains("explain") ||
+                lower.contains("describe") ||
+                lower.contains("summarize") ||
+                lower.contains("check") ||
+                lower.contains("see") ||
+                lower.contains("tap") ||
+                lower.contains("click") ||
+                lower.contains("scroll")
+            )
     }
 
     private inline fun mutateLocked(transform: (List<AgentDefinition>) -> List<AgentDefinition>) {

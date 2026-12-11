@@ -5,9 +5,14 @@ import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.os.Build
+import androidx.work.BackoffPolicy
+import androidx.work.Constraints
 import androidx.work.Data
+import androidx.work.ExistingPeriodicWorkPolicy
 import androidx.work.ExistingWorkPolicy
+import androidx.work.NetworkType
 import androidx.work.OneTimeWorkRequestBuilder
+import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
 import com.jarvis.assistant.data.local.AssistantPersistenceRepository
 import com.jarvis.assistant.domain.model.AutonomousTaskStatus
@@ -28,7 +33,8 @@ data class TaskBootRecoverySummary(
 )
 
 /**
- * Coordinates AlarmManager timed wakeups and WorkManager unique jobs for autonomous scheduled tasks.
+ * Coordinates AlarmManager timed wakeups and WorkManager unique jobs for persistent
+ * autonomous background task execution, network-reconnect wakeups, and reboot recovery.
  */
 class AutonomousTaskScheduler(
     private val context: Context
@@ -70,13 +76,14 @@ class AutonomousTaskScheduler(
             }
         }
 
-        // Also register a WorkManager timed backup so OS Doze / OEM alarm throttling recovers cleanly
+        // Register a unique WorkManager timed backup with exponential backoff so Doze/process exit recovers cleanly
         runCatching {
             val data = Data.Builder()
                 .putString(AutonomousTaskWorker.KEY_TASK_ID, task.id)
                 .build()
             val work = OneTimeWorkRequestBuilder<AutonomousTaskWorker>()
                 .setInitialDelay(delayMs, TimeUnit.MILLISECONDS)
+                .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 30L, TimeUnit.SECONDS)
                 .setInputData(data)
                 .build()
             WorkManager.getInstance(appContext).enqueueUniqueWork(
@@ -98,6 +105,7 @@ class AutonomousTaskScheduler(
     fun enqueueUniqueSweepWorker(triggerTaskId: String? = null) {
         runCatching {
             val builder = OneTimeWorkRequestBuilder<AutonomousTaskWorker>()
+                .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 30L, TimeUnit.SECONDS)
             if (!triggerTaskId.isNullOrBlank()) {
                 builder.setInputData(
                     Data.Builder().putString(AutonomousTaskWorker.KEY_TASK_ID, triggerTaskId).build()
@@ -107,6 +115,44 @@ class AutonomousTaskScheduler(
                 SWEEP_WORK_NAME,
                 ExistingWorkPolicy.KEEP,
                 builder.build()
+            )
+        }
+    }
+
+    /**
+     * Enqueues a unique WorkManager job constrained to NetworkType.CONNECTED so even if the
+     * app process is terminated while offline, Android wakes J.A.R.V.I.S. when connectivity returns.
+     */
+    fun enqueueOnlineRetryWorker() {
+        runCatching {
+            val constraints = Constraints.Builder()
+                .setRequiredNetworkType(NetworkType.CONNECTED)
+                .build()
+            val work = OneTimeWorkRequestBuilder<AutonomousTaskWorker>()
+                .setConstraints(constraints)
+                .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 30L, TimeUnit.SECONDS)
+                .build()
+            WorkManager.getInstance(appContext).enqueueUniqueWork(
+                SWEEP_ONLINE_WORK_NAME,
+                ExistingWorkPolicy.KEEP,
+                work
+            )
+        }
+    }
+
+    /**
+     * Registers periodic WorkManager recovery so interrupted or stranded due tasks recover safely
+     * across process kills or aggressive battery management on Android 16.
+     */
+    fun enqueuePeriodicRecoveryWorker() {
+        runCatching {
+            val work = PeriodicWorkRequestBuilder<AutonomousTaskWorker>(15L, TimeUnit.MINUTES)
+                .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 30L, TimeUnit.SECONDS)
+                .build()
+            WorkManager.getInstance(appContext).enqueueUniquePeriodicWork(
+                PERIODIC_RECOVERY_WORK_NAME,
+                ExistingPeriodicWorkPolicy.KEEP,
+                work
             )
         }
     }
@@ -134,6 +180,7 @@ class AutonomousTaskScheduler(
         val all = repository.loadScheduledTasks()
         var rescheduled = 0
         var dueReady = 0
+        var waitingNetworkCount = 0
 
         for (task in all) {
             when (task.status) {
@@ -152,9 +199,13 @@ class AutonomousTaskScheduler(
                     }
                 }
 
+                AutonomousTaskStatus.WAITING_NETWORK -> {
+                    dueReady++
+                    waitingNetworkCount++
+                }
+
                 AutonomousTaskStatus.PENDING,
                 AutonomousTaskStatus.INTERRUPTED,
-                AutonomousTaskStatus.WAITING_NETWORK,
                 AutonomousTaskStatus.WAITING_RESOURCE,
                 AutonomousTaskStatus.WAITING_DEPENDENCY -> {
                     dueReady++
@@ -167,6 +218,10 @@ class AutonomousTaskScheduler(
         if (dueReady > 0) {
             enqueueUniqueSweepWorker()
         }
+        if (waitingNetworkCount > 0) {
+            enqueueOnlineRetryWorker()
+        }
+        enqueuePeriodicRecoveryWorker()
 
         return TaskBootRecoverySummary(
             interruptedRecoveredCount = recoveredCount,
@@ -191,6 +246,8 @@ class AutonomousTaskScheduler(
 
     companion object {
         const val SWEEP_WORK_NAME = "jarvis_autonomous_task_sweep_v1"
+        const val SWEEP_ONLINE_WORK_NAME = "jarvis_autonomous_task_online_sweep_v1"
+        const val PERIODIC_RECOVERY_WORK_NAME = "jarvis_autonomous_task_periodic_recovery_v1"
         private fun uniqueTaskWorkName(taskId: String) = "jarvis_autonomous_task_$taskId"
     }
 }

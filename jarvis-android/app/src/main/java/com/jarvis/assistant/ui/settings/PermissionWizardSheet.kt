@@ -70,6 +70,7 @@ fun PermissionWizardSheet(
     uiState: JarvisUiState,
     viewModel: JarvisMainViewModel,
     onRequestMicPermission: () -> Unit,
+    onRequestCameraPermission: () -> Unit,
     onRequestNotificationPermission: () -> Unit,
     onRequestScreenCaptureConsent: () -> Unit,
     onClose: () -> Unit,
@@ -249,6 +250,14 @@ fun PermissionWizardSheet(
                         }
                     }
 
+                    if (item == PermissionItemId.SCREEN_CAPTURE && snapshot.screenCaptureNeedsReauth) {
+                        Text(
+                            text = "Note: Android invalidates single-use screen capture consent after capture/restart; re-authorize cleanly when prompted.",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = JarvisColors.StatusWarning
+                        )
+                    }
+
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -259,6 +268,7 @@ fun PermissionWizardSheet(
                                     viewModel.clearDeclinedOptionalPermission(item)
                                     when (item) {
                                         PermissionItemId.MICROPHONE -> onRequestMicPermission()
+                                        PermissionItemId.CAMERA -> onRequestCameraPermission()
                                         PermissionItemId.NOTIFICATIONS -> onRequestNotificationPermission()
                                         PermissionItemId.ACCESSIBILITY -> PermissionStatusChecker.openAccessibilitySettings(context)
                                         PermissionItemId.OVERLAY -> PermissionStatusChecker.openOverlaySettings(context)
@@ -275,7 +285,9 @@ fun PermissionWizardSheet(
                             ) {
                                 Text(
                                     text = when (item) {
-                                        PermissionItemId.MICROPHONE, PermissionItemId.NOTIFICATIONS -> "Grant Permission"
+                                        PermissionItemId.MICROPHONE,
+                                        PermissionItemId.CAMERA,
+                                        PermissionItemId.NOTIFICATIONS -> "Grant Permission"
                                         PermissionItemId.SCREEN_CAPTURE -> "Authorize Session"
                                         else -> "Open System Settings"
                                     }
@@ -300,6 +312,8 @@ fun PermissionWizardSheet(
                 ContinuousAwarenessControlsCard(
                     uiState = uiState,
                     onToggleAwareness = viewModel::setContinuousAwarenessEnabled,
+                    onPauseAwareness = { viewModel.pauseContinuousAwareness() },
+                    onResumeAwareness = viewModel::resumeContinuousAwareness,
                     onToggleAuthorizedPackage = viewModel::setAwarenessPackageAuthorized,
                     onUpdateReelLimits = viewModel::updateReelLimits,
                     onToggleRuleEnabled = viewModel::toggleWhatsAppRuleEnabled,
@@ -343,6 +357,8 @@ fun PermissionWizardSheet(
 private fun ContinuousAwarenessControlsCard(
     uiState: JarvisUiState,
     onToggleAwareness: (Boolean) -> Unit,
+    onPauseAwareness: () -> Unit,
+    onResumeAwareness: () -> Unit,
     onToggleAuthorizedPackage: (String, Boolean) -> Unit,
     onUpdateReelLimits: (Int, Int) -> Unit,
     onToggleRuleEnabled: (String) -> Unit,
@@ -352,6 +368,7 @@ private fun ContinuousAwarenessControlsCard(
     onDeleteRule: (String) -> Unit
 ) {
     val snapshot = uiState.permissions
+    val isPaused = snapshot.awarenessPausedUntilMs > System.currentTimeMillis()
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -378,7 +395,7 @@ private fun ContinuousAwarenessControlsCard(
                     color = JarvisColors.TextPrimary
                 )
                 Text(
-                    text = "Observes ONLY explicitly authorized foreground apps (never passwords, OTPs, or banking screens) and auto-saves valuable research into Knowledge & Notes.",
+                    text = "Observes ONLY explicitly authorized foreground apps (including Samsung One UI Home, Chrome, WhatsApp, Instagram — never passwords, OTPs, or banking screens).",
                     style = MaterialTheme.typography.bodySmall,
                     color = JarvisColors.TextSecondary
                 )
@@ -387,6 +404,36 @@ private fun ContinuousAwarenessControlsCard(
                 checked = snapshot.continuousAwarenessEnabled,
                 onCheckedChange = onToggleAwareness
             )
+        }
+        if (snapshot.continuousAwarenessEnabled) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                if (isPaused) {
+                    val minsLeft = ((snapshot.awarenessPausedUntilMs - System.currentTimeMillis()) / 60_000L).coerceAtLeast(1L)
+                    Text(
+                        text = "Paused (${minsLeft}m left)",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = JarvisColors.StatusWarning,
+                        modifier = Modifier.weight(1f)
+                    )
+                    OutlinedButton(onClick = onResumeAwareness) {
+                        Text("Resume", color = JarvisColors.PureWhite)
+                    }
+                } else {
+                    Text(
+                        text = "Active for authorized apps",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = JarvisColors.StatusPositive,
+                        modifier = Modifier.weight(1f)
+                    )
+                    OutlinedButton(onClick = onPauseAwareness) {
+                        Text("Pause 1h", color = JarvisColors.AccentSilver)
+                    }
+                }
+            }
         }
 
         Text(

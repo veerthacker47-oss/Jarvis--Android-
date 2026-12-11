@@ -269,8 +269,64 @@ class ProviderRouter(
         return provider.defaultModel
     }
 
+    data class ImageGenCandidate(
+        val provider: ProviderConfig,
+        val modelId: String,
+        val keyId: String,
+        val apiKey: String
+    )
+
+    fun resolveImageGenerationCandidates(): List<ImageGenCandidate> {
+        val enabled = repository.snapshot()
+            .filter { it.enabled && ModelCapability.IMAGE_GENERATION in it.capabilities }
+            .sortedBy { it.priority }
+        val candidates = mutableListOf<ImageGenCandidate>()
+        for (provider in enabled) {
+            val model = provider.imageGenerationModel.ifBlank { provider.defaultModel }
+            for (key in provider.keys.filter { it.enabled }) {
+                val rawKey = repository.getDecryptedKey(key.id) ?: continue
+                candidates.add(ImageGenCandidate(provider, model, key.id, rawKey))
+            }
+        }
+        return candidates
+    }
+
+    fun inspectActiveCapabilities(): Set<ModelCapability> =
+        repository.snapshot()
+            .filter { it.enabled && it.keys.any { k -> k.enabled } }
+            .flatMap { it.capabilities }
+            .toSet()
+
+    fun primaryActiveProviderSummary(): Pair<String, String>? {
+        val primary = repository.snapshot()
+            .filter { it.enabled && it.keys.any { k -> k.enabled } }
+            .minByOrNull { it.priority } ?: return null
+        return primary.displayName to primary.defaultModel
+    }
+
+    fun recordExternalSuccess(providerId: String, keyId: String, latencyMs: Long, statusMessage: String) {
+        repository.recordSuccess(providerId, keyId, latencyMs, statusMessage)
+    }
+
+    fun recordExternalFailure(
+        providerId: String,
+        keyId: String,
+        kind: FailureKind,
+        message: String
+    ) {
+        repository.recordFailure(
+            providerId = providerId,
+            keyId = keyId,
+            healthStatus = ApiErrorMapper.toHealthStatus(kind),
+            errorMessage = SecretRedactor.redact(message)
+        )
+    }
+
     fun selectModelForRequest(provider: ProviderConfig, request: AiChatRequest): String {
         return when {
+            (ModelCapability.IMAGE_GENERATION in request.requiredCapabilities || request.preferImageGeneration) &&
+                provider.imageGenerationModel.isNotBlank() ->
+                provider.imageGenerationModel
             ModelCapability.VISION in request.requiredCapabilities && provider.visionModel.isNotBlank() ->
                 provider.visionModel
             request.preferReasoning && provider.reasoningModel.isNotBlank() ->

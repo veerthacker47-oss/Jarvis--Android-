@@ -168,6 +168,39 @@ object JarvisDatabaseMigrations {
             db.execSQL("CREATE INDEX IF NOT EXISTS index_whatsapp_action_logs_observedAtMs ON whatsapp_action_logs (observedAtMs)")
         }
     }
+
+    /**
+     * Non-destructive schema migration from v4 to v5 adding rich chat attachment/research/citation/image
+     * metadata, 5-category memory scoping, and persistent countdown timers.
+     */
+    val MIGRATION_4_5: Migration = object : Migration(4, 5) {
+        override fun migrate(db: SupportSQLiteDatabase) {
+            db.execSQL("ALTER TABLE chat_messages ADD COLUMN attachmentsJson TEXT NOT NULL DEFAULT '[]'")
+            db.execSQL("ALTER TABLE chat_messages ADD COLUMN generatedImagesJson TEXT NOT NULL DEFAULT '[]'")
+            db.execSQL("ALTER TABLE chat_messages ADD COLUMN researchMetaJson TEXT")
+            db.execSQL("ALTER TABLE chat_messages ADD COLUMN citationsJson TEXT NOT NULL DEFAULT '[]'")
+
+            db.execSQL("ALTER TABLE memories ADD COLUMN canonicalCategory TEXT NOT NULL DEFAULT 'USER_MEMORY'")
+            db.execSQL("ALTER TABLE memories ADD COLUMN source TEXT NOT NULL DEFAULT 'manual'")
+            db.execSQL("ALTER TABLE memories ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0")
+
+            db.execSQL(
+                """
+                CREATE TABLE IF NOT EXISTS timers (
+                    id TEXT NOT NULL PRIMARY KEY,
+                    label TEXT NOT NULL,
+                    durationMs INTEGER NOT NULL,
+                    targetEpochMs INTEGER NOT NULL,
+                    completed INTEGER NOT NULL DEFAULT 0,
+                    cancelled INTEGER NOT NULL DEFAULT 0,
+                    createdAtMs INTEGER NOT NULL DEFAULT 0,
+                    statusNote TEXT NOT NULL DEFAULT 'Running'
+                )
+                """.trimIndent()
+            )
+            db.execSQL("CREATE INDEX IF NOT EXISTS index_timers_targetEpochMs ON timers (targetEpochMs)")
+        }
+    }
 }
 
 @Database(
@@ -183,9 +216,10 @@ object JarvisDatabaseMigrations {
         BrowserResearchHistoryEntity::class,
         CapturedKnowledgeEntity::class,
         WhatsAppWatchRuleEntity::class,
-        WhatsAppActionLogEntity::class
+        WhatsAppActionLogEntity::class,
+        TimerEntity::class
     ],
-    version = 4,
+    version = 5,
     exportSchema = true
 )
 abstract class JarvisDatabase : RoomDatabase() {
@@ -199,6 +233,7 @@ abstract class JarvisDatabase : RoomDatabase() {
     abstract fun capturedKnowledgeDao(): CapturedKnowledgeDao
     abstract fun whatsAppWatchRuleDao(): WhatsAppWatchRuleDao
     abstract fun whatsAppActionLogDao(): WhatsAppActionLogDao
+    abstract fun timerDao(): TimerDao
 
     companion object {
         const val DATABASE_NAME = "jarvis_assistant.db"
@@ -216,7 +251,8 @@ abstract class JarvisDatabase : RoomDatabase() {
                     .addMigrations(
                         JarvisDatabaseMigrations.MIGRATION_1_2,
                         JarvisDatabaseMigrations.MIGRATION_2_3,
-                        JarvisDatabaseMigrations.MIGRATION_3_4
+                        JarvisDatabaseMigrations.MIGRATION_3_4,
+                        JarvisDatabaseMigrations.MIGRATION_4_5
                     )
                     .build()
                     .also { instance = it }

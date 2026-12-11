@@ -21,6 +21,7 @@ object ReminderNotificationHelper {
 
     const val CHANNEL_ID = "jarvis_reminders_channel_v1"
     const val TASK_CHANNEL_ID = "jarvis_task_reports_channel_v1"
+    const val TASK_PROGRESS_CHANNEL_ID = "jarvis_task_progress_channel_v1"
 
     fun canPostNotifications(context: Context): Boolean {
         return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -52,9 +53,20 @@ object ReminderNotificationHelper {
                 "J.A.R.V.I.S. Autonomous Reports",
                 NotificationManager.IMPORTANCE_DEFAULT
             ).apply {
-                description = "Completion updates for scheduled autonomous tasks."
+                description = "Completion and status alerts for scheduled and background tasks."
             }
             manager.createNotificationChannel(taskChannel)
+        }
+        if (manager.getNotificationChannel(TASK_PROGRESS_CHANNEL_ID) == null) {
+            val progressChannel = NotificationChannel(
+                TASK_PROGRESS_CHANNEL_ID,
+                "J.A.R.V.I.S. Background Task Progress",
+                NotificationManager.IMPORTANCE_LOW
+            ).apply {
+                description = "Live progress while autonomous background tasks are processing."
+                setShowBadge(false)
+            }
+            manager.createNotificationChannel(progressChannel)
         }
     }
 
@@ -154,6 +166,120 @@ object ReminderNotificationHelper {
         }.getOrDefault(false)
     }
 
+    fun showTaskProgressNotification(
+        context: Context,
+        task: ScheduledTask,
+        stepDescription: String,
+        progressPercent: Int? = null
+    ): Boolean {
+        if (!canPostNotifications(context)) {
+            return false
+        }
+        ensureChannel(context)
+        val manager = context.getSystemService(NotificationManager::class.java) ?: return false
+
+        val openAppIntent = PendingIntent.getActivity(
+            context,
+            requestCode("task-prog-${task.id}", 11),
+            Intent(context, MainActivity::class.java).apply {
+                flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            },
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        val builder = NotificationCompat.Builder(context, TASK_PROGRESS_CHANNEL_ID)
+            .setSmallIcon(R.drawable.ic_launcher_foreground)
+            .setContentTitle("Background Task: ${task.title}")
+            .setContentText(stepDescription)
+            .setStyle(NotificationCompat.BigTextStyle().bigText("${task.assignedAgentName}: $stepDescription"))
+            .setOngoing(true)
+            .setOnlyAlertOnce(true)
+            .setContentIntent(openAppIntent)
+            .setCategory(NotificationCompat.CATEGORY_PROGRESS)
+            .setPriority(NotificationCompat.PRIORITY_LOW)
+
+        if (progressPercent != null) {
+            builder.setProgress(100, progressPercent.coerceIn(0, 100), false)
+        } else {
+            builder.setProgress(100, 0, true)
+        }
+
+        return runCatching {
+            manager.notify(taskProgressNotificationId(task.id), builder.build())
+            true
+        }.getOrDefault(false)
+    }
+
+    fun cancelTaskProgressNotification(context: Context, taskId: String) {
+        val manager = context.getSystemService(NotificationManager::class.java) ?: return
+        manager.cancel(taskProgressNotificationId(taskId))
+    }
+
+    fun showTaskInterruptedOrFailedNotification(
+        context: Context,
+        task: ScheduledTask,
+        statusLabel: String,
+        reason: String
+    ): Boolean {
+        if (!canPostNotifications(context)) {
+            return false
+        }
+        ensureChannel(context)
+        val manager = context.getSystemService(NotificationManager::class.java) ?: return false
+
+        val openAppIntent = PendingIntent.getActivity(
+            context,
+            requestCode("task-err-${task.id}", 12),
+            Intent(context, MainActivity::class.java).apply {
+                flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            },
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        val notification = NotificationCompat.Builder(context, TASK_CHANNEL_ID)
+            .setSmallIcon(R.drawable.ic_launcher_foreground)
+            .setContentTitle("Task $statusLabel: ${task.title}")
+            .setContentText(reason)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(reason))
+            .setAutoCancel(true)
+            .setContentIntent(openAppIntent)
+            .setCategory(NotificationCompat.CATEGORY_STATUS)
+            .setPriority(NotificationCompat.PRIORITY_DEFAULT)
+            .build()
+
+        return runCatching {
+            manager.notify(40_000 + (task.id.hashCode() and 0x7FFF), notification)
+            true
+        }.getOrDefault(false)
+    }
+
+    fun buildWorkerForegroundNotification(
+        context: Context,
+        statusText: String
+    ): android.app.Notification {
+        ensureChannel(context)
+        val openAppIntent = PendingIntent.getActivity(
+            context,
+            519,
+            Intent(context, MainActivity::class.java).apply {
+                flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            },
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        return NotificationCompat.Builder(context, TASK_PROGRESS_CHANNEL_ID)
+            .setSmallIcon(R.drawable.ic_launcher_foreground)
+            .setContentTitle("J.A.R.V.I.S. Autonomous Background Runner")
+            .setContentText(statusText)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(statusText))
+            .setOngoing(true)
+            .setOnlyAlertOnce(true)
+            .setProgress(100, 0, true)
+            .setContentIntent(openAppIntent)
+            .setCategory(NotificationCompat.CATEGORY_SERVICE)
+            .setPriority(NotificationCompat.PRIORITY_LOW)
+            .build()
+    }
+
     fun showWhatsAppAwarenessNotification(
         context: Context,
         senderOrGroup: String,
@@ -198,6 +324,70 @@ object ReminderNotificationHelper {
         }.getOrDefault(false)
     }
 
+    fun showTimerCompletedNotification(context: Context, timer: com.jarvis.assistant.domain.model.TimerEntry): Boolean {
+        if (!canPostNotifications(context)) {
+            return false
+        }
+        ensureChannel(context)
+        val manager = context.getSystemService(NotificationManager::class.java) ?: return false
+
+        val openAppIntent = PendingIntent.getActivity(
+            context,
+            requestCode("timer-${timer.id}", 7),
+            Intent(context, MainActivity::class.java).apply {
+                flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            },
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        val dismissIntent = PendingIntent.getBroadcast(
+            context,
+            requestCode("timer-${timer.id}", 8),
+            Intent(context, TimerReceiver::class.java).apply {
+                action = TimerReceiver.ACTION_DISMISS_TIMER
+                putExtra(TimerReceiver.EXTRA_TIMER_ID, timer.id)
+            },
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        val durationLabel = formatDurationLabel(timer.durationMs)
+        val body = "${timer.label} ($durationLabel) finished at ${IstTime.formatClock(System.currentTimeMillis())}."
+
+        val notification = NotificationCompat.Builder(context, CHANNEL_ID)
+            .setSmallIcon(R.drawable.ic_launcher_foreground)
+            .setContentTitle("Timer Finished: ${timer.label}")
+            .setContentText(body)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(body))
+            .setAutoCancel(true)
+            .setContentIntent(openAppIntent)
+            .addAction(0, "Stop / Done", dismissIntent)
+            .setCategory(NotificationCompat.CATEGORY_ALARM)
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .build()
+
+        return runCatching {
+            manager.notify(timerNotificationId(timer.id), notification)
+            true
+        }.getOrDefault(false)
+    }
+
+    fun cancelTimerNotification(context: Context, timerId: String) {
+        val manager = context.getSystemService(NotificationManager::class.java) ?: return
+        manager.cancel(timerNotificationId(timerId))
+    }
+
+    private fun formatDurationLabel(durationMs: Long): String {
+        val totalSec = (durationMs / 1000L).coerceAtLeast(1L)
+        val hours = totalSec / 3600L
+        val mins = (totalSec % 3600L) / 60L
+        val secs = totalSec % 60L
+        return buildString {
+            if (hours > 0) append("${hours}h ")
+            if (mins > 0) append("${mins}m ")
+            if (secs > 0 || (hours == 0L && mins == 0L)) append("${secs}s")
+        }.trim()
+    }
+
     fun cancelNotification(context: Context, reminderId: String) {
         val manager = context.getSystemService(NotificationManager::class.java) ?: return
         manager.cancel(notificationId(reminderId))
@@ -205,6 +395,12 @@ object ReminderNotificationHelper {
 
     private fun notificationId(reminderId: String): Int =
         30_000 + (reminderId.hashCode() and 0x7FFF)
+
+    private fun taskProgressNotificationId(taskId: String): Int =
+        45_000 + (taskId.hashCode() and 0x7FFF)
+
+    private fun timerNotificationId(timerId: String): Int =
+        60_000 + (timerId.hashCode() and 0x7FFF)
 
     private fun requestCode(reminderId: String, salt: Int): Int =
         ((reminderId.hashCode() * 31) + salt) and 0x7FFFFFFF

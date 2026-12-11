@@ -59,6 +59,18 @@ The build workflows (`/.github/workflows/build-apk.yml` for the nested AI Studio
    - `FinancialMarketResearchEngine`: Multi-source public reading, conflict detection, verified facts vs forward speculation separation, and classification strictly into `Favourable factors observed`, `Unfavourable factors observed`, `Mixed or uncertain`, or `Insufficient evidence`.
 5. **In-App Navigation (`←` Back / `×` Close) & Dashboards**: Preserved `navigationStack`, Obsidian monochrome particle-face Home UI, and Android system navigation while adding `Knowledge` capture/cross-app/WhatsApp tabs in `MemoryNotesRemindersSheet`, Knowledge/Awareness summary views in `ExecutionReportSheet`, and Continuous Awareness + Reels Limits + WhatsApp Watch Rules configuration inside `PermissionWizardSheet` & `SettingsAndApiSheet`.
 6. **Security & Compatibility Guards**: `SecretRedactor` null-safety, public `notifManager.cancelAll()` in `ReminderSchedulerAndReceiversTest`, `WebResearchEngine` redirect/SSRF protection, and `AndroidDeviceAutomationBridge` path containment.
+7. **Master Upgrade Integration (v5 Room & Multimodal AI)**:
+   - **Room v5 (`MIGRATION_4_5`)**: Added `chat_messages` attachment/research/citation/image JSON columns, `memories` 5-category `canonicalCategory`/`source`/`pinned` fields, and `timers` persistence (`TimerScheduler` + `TimerReceiver` + `BootReceiver` recovery).
+   - **Universal Capability Registry & Dynamic Prompt**: `CapabilityRegistry` + `JarvisSystemProfile` dynamically reflect active providers, tools, search keys, permissions, and 5-category prioritized memories.
+   - **OpenRouter Compatibility & Agent Orchestration**: Automatic retry without `tools` + web pre-grounding on `CAPABILITY_MISMATCH`, and `AgentOrchestrator` delegation returning results directly into chat.
+   - **Web Search & Deep Research**: Optional encrypted Tavily & Brave API keys (`SearchSettingsRepository` + `EncryptedKeyVault`) with DuckDuckGo/Jsoup fallback, published dates, live `ResearchActivitySummary`, clickable `SourceCitation` cards, and markdown headings + scrollable bordered tables.
+   - **Multimodal Vision, Live Camera + Voice & Image Generation**: `MediaAttachmentProcessor` (multi-image + video keyframes), `LiveVisionVoiceSheet` (CameraX `1.4.1` + `VoiceSessionCoordinator` barge-in), and `ImageGenerationClient` with obsidian arc/wave card and FileProvider Share/Retry.
+   - **Screen Awareness Hardening**: Added Samsung One UI Home (`com.sec.android.app.launcher`), `Pause 1h` / `Resume` awareness controls, honest single-use `MediaProjection` re-auth status (`needsReauth`), and prevented screen-inspection queries from misrouting to app launches.
+8. **Persistent Background Autonomous Execution (`WorkManager` + Room)**:
+   - **Android 16 `SystemForegroundService` (`dataSync`) & `JarvisTaskExecutionService` handoff**: Declared `androidx.work.impl.foreground.SystemForegroundService` (`dataSync`) in `AndroidManifest.xml`, and updated `onTaskRemoved` so closing the UI/Recents hands remaining tasks safely to `WorkManager`.
+   - **WorkManager Unique Queues, Network Constraints & Periodic Recovery**: Added exponential backoff, `NetworkType.CONNECTED` online-retry work (`SWEEP_ONLINE_WORK_NAME`), and 15-minute `PeriodicWorkRequest` self-recovery (`PERIODIC_RECOVERY_WORK_NAME`).
+   - **Honest Interruption Handling & Checkpoint Resume**: `AutonomousTaskWorker` handles `CancellationException` / OS preemption cleanly via `NonCancellable` (`RUNNING` -> `INTERRUPTED`, never stuck claiming `RUNNING`), and `AutonomousTaskCoordinator` skips completed subtasks upon resume.
+   - **Deep Research, Specialist Agent Prompts, Permission-Checked Progress Notifications & Idempotent Chat Delivery**: Background research tasks run `DeepResearchEngine` with live progress notifications (`ReminderNotificationHelper.showTaskProgressNotification`), honor agent disable/approval gates, and deliver completed outputs with deterministic ID `"bg-task-result-${task.id}"` into Room `chat_messages` on completion, cold start, and `ON_RESUME`.
 
 ---
 
@@ -66,7 +78,7 @@ The build workflows (`/.github/workflows/build-apk.yml` for the nested AI Studio
 
 | Category | Count / Target | Honest Status | Notes |
 |---|---|---|---|
-| Unit & Robolectric Tests | 15 files (`51` `@Test` cases) | **Written in Workspace — Not Executed Locally** | Includes `KnowledgeAndAwarenessEngineTest`, `IstTimeAndPlannerTest`, `AutonomousExecutionAndRecoveryTest`, `JarvisDatabaseAndMemoryTest`, and `NavigationStackAndReportStateTest`; skipped in CI APK workflow and unexecuted locally (`NO_ANDROID_TOOLCHAIN`). |
+| Unit & Robolectric Tests | 16 files (including `UpgradeCapabilitiesAndFallbacksTest` and expanded `AutonomousExecutionAndRecoveryTest`) | **Written in Workspace — Not Executed Locally** | Added/updated tests for Room v1->v5 migration, checkpoint resumption, idempotent chat delivery, WorkManager `NetworkType.CONNECTED`/periodic queues, duplicate prevention, and security/agent boundaries; unexecuted locally (`NO_ANDROID_TOOLCHAIN`). |
 | Android Lint (`lintDebug`) | Debug variant | **Skipped (Not Executed, Not Passed)** | Removed from CI APK workflow and not run locally (`NO_ANDROID_TOOLCHAIN`). |
 | Instrumentation Tests | Android instrumentation | **Skipped (Not Executed, Not Passed)** | No device/emulator attached in container. |
 | Debug APK (`app-debug.apk`) | `com.jarvis.assistant.debug` (`minSdk 26`, `targetSdk 36`, `arm64-v8a`) | **Not Generated Locally / Pending GitHub Actions Run** | Workflow configured to build and verify with `aapt2` + `apksigner` once synced and executed on GitHub Actions. |
@@ -76,7 +88,7 @@ The build workflows (`/.github/workflows/build-apk.yml` for the nested AI Studio
 ## 5. 226-Requirement Audit Summary
 
 Per [`REQUIREMENTS_TRACEABILITY_226.md`](./REQUIREMENTS_TRACEABILITY_226.md):
-- **Implemented (`206`)**: `#2`–`#201`, `#204`–`#206`, `#224`–`#226` (all clean-room Kotlin/Compose/Room/Voice/Agent/Automation/Autonomous Scheduling/Continuous Awareness modules, documentation, and honest reporting implemented in workspace).
-- **Partially Implemented (`14`)**: `#202`, `#203`, `#208`, `#210`–`#212`, `#214`–`#220`, `#222` (51 test cases and static manifest/Gradle checks exist; test/lint execution was intentionally skipped in `build-apk.yml` and not executed locally).
+- **Implemented (`206`)**: `#2`–`#201`, `#204`–`#206`, `#224`–`#226` (all clean-room Kotlin/Compose/Room/Voice/Agent/Automation/Autonomous Scheduling/Continuous Awareness/Multimodal Upgrade modules, documentation, and honest reporting implemented in workspace).
+- **Partially Implemented (`14`)**: `#202`, `#203`, `#208`, `#210`–`#212`, `#214`–`#220`, `#222` (unit/Robolectric test cases and static manifest/Gradle checks exist; test/lint execution was intentionally skipped in `build-apk.yml` and not executed locally).
 - **Not Verified (`6`)**: `#1` (generated APK), `#207` (live Kotlin compilation), `#209` (onboarding test), `#213` (chatbot test), `#221` (Galaxy A17 device test), `#223` (live `aapt2` APK artifact inspection).
 - **Not Implemented (`0`)**: All 226 requirements have corresponding implementation, configuration, preserved tests, or device checklists.

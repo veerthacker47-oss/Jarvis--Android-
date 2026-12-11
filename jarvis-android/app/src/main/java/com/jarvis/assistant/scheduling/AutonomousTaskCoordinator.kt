@@ -2,6 +2,7 @@ package com.jarvis.assistant.scheduling
 
 import android.content.Context
 import com.jarvis.assistant.agents.AgentRegistry
+import com.jarvis.assistant.agents.DeepResearchEngine
 import com.jarvis.assistant.agents.DeviceAutomationBridge
 import com.jarvis.assistant.agents.FinancialSafetyGuard
 import com.jarvis.assistant.agents.WebResearchEngine
@@ -34,6 +35,7 @@ import com.jarvis.assistant.domain.model.VerificationStatus
 import com.jarvis.assistant.knowledge.AutomaticKnowledgeCaptureEngine
 import com.jarvis.assistant.research.FinancialMarketResearchEngine
 import com.jarvis.assistant.research.InstagramReelsResearchEngine
+import com.jarvis.assistant.research.SearchSettingsRepository
 import com.jarvis.assistant.security.EncryptedKeyVault
 import com.jarvis.assistant.security.SecretRedactor
 import com.jarvis.assistant.time.IstTime
@@ -83,6 +85,7 @@ class AutonomousTaskCoordinator(
     private val activeTaskIds = ConcurrentHashMap.newKeySet<String>()
     private val runningJobs = ConcurrentHashMap<String, Job>()
     private val knowledgeCaptureEngine = AutomaticKnowledgeCaptureEngine(repository)
+    private val deepResearchEngine = DeepResearchEngine(webResearchEngine)
     private val marketResearchEngine = FinancialMarketResearchEngine(
         webResearch = webResearchEngine,
         providerRouter = providerRouter,
@@ -303,13 +306,21 @@ class AutonomousTaskCoordinator(
                 } catch (c: CancellationException) {
                     val latest = repository.findScheduledTaskById(currentTask.id)
                     if (latest != null && !latest.status.isTerminal && latest.status != AutonomousTaskStatus.PAUSED) {
-                        repository.upsertScheduledTask(
-                            latest.copy(
-                                status = AutonomousTaskStatus.INTERRUPTED,
-                                interruptionReason = "Interrupted mid-execution — progress checkpoint saved.",
-                                updatedAtMs = System.currentTimeMillis()
-                            )
+                        val interrupted = latest.copy(
+                            status = AutonomousTaskStatus.INTERRUPTED,
+                            interruptionReason = "Interrupted mid-execution — progress checkpoint saved.",
+                            updatedAtMs = System.currentTimeMillis()
                         )
+                        repository.upsertScheduledTask(interrupted)
+                        appContext?.let { ctx ->
+                            ReminderNotificationHelper.cancelTaskProgressNotification(ctx, interrupted.id)
+                            ReminderNotificationHelper.showTaskInterruptedOrFailedNotification(
+                                context = ctx,
+                                task = interrupted,
+                                statusLabel = "Paused",
+                                reason = "Paused mid-execution; checkpoint saved to resume automatically."
+                            )
+                        }
                     }
                     throw c
                 } catch (io: IOException) {
@@ -321,15 +332,23 @@ class AutonomousTaskCoordinator(
                     if (isConnectivity) {
                         handleConnectivityInterruption(latest, msg)
                     } else {
-                        repository.upsertScheduledTask(
-                            latest.copy(
-                                status = AutonomousTaskStatus.FAILED,
-                                errorMessage = msg,
-                                retryCount = latest.retryCount + 1,
-                                actualEndMs = System.currentTimeMillis(),
-                                updatedAtMs = System.currentTimeMillis()
-                            )
+                        val failedTask = latest.copy(
+                            status = AutonomousTaskStatus.FAILED,
+                            errorMessage = msg,
+                            retryCount = latest.retryCount + 1,
+                            actualEndMs = System.currentTimeMillis(),
+                            updatedAtMs = System.currentTimeMillis()
                         )
+                        repository.upsertScheduledTask(failedTask)
+                        appContext?.let { ctx ->
+                            ReminderNotificationHelper.cancelTaskProgressNotification(ctx, failedTask.id)
+                            ReminderNotificationHelper.showTaskInterruptedOrFailedNotification(
+                                context = ctx,
+                                task = failedTask,
+                                statusLabel = "Failed",
+                                reason = msg
+                            )
+                        }
                     }
                 }
             }
@@ -356,9 +375,30 @@ class AutonomousTaskCoordinator(
     }
 
     private suspend fun executeResearchOrAnalysisTask(task: ScheduledTask) {
-        val workingSubtasks = ensureSubtasks(task).toMutableList()
+        val assignedAgent = agentRegistry?.findById(task.assignedAgentId)
+        if (assignedAgent != null && !assignedAgent.enabled) {
+            val disabledReason = "${assignedAgent.name} is disabled. Enable it in Agents -> Configure to run this task."
+            val failedTask = task.copy(
+                status = AutonomousTaskStatus.FAILED,
+                errorMessage = disabledReason,
+                actualEndMs = System.currentTimeMillis(),
+                updatedAtMs = System.currentTimeMillis()
+            )
+            repository.upsertScheduledTask(failedTask)
+            appContext?.let { ctx ->
+                ReminderNotificationHelper.cancelTaskProgressNotification(ctx, task.id)
+                ReminderNotificationHelper.showTaskInterruptedOrFailedNotification(ctx, failedTask, "Blocked", disabledReason)
+            }
+            return
+        }
 
-        // Subtask 1: Web retrieval (skip cleanly if already completed in prior resumed run)
+        val workingSubtasks = ensureSubtasks(task).toMutableList()
+        val isDeepMode = task.goalPrompt.contains("deep research", ignoreCase = true) ||
+            task.title.contains("deep research", ignoreCase = true) ||
+            task.category == TaskCategory.AI_NEWS ||
+            DeepResearchEngine.shouldUseDeepMode(task.goalPrompt)
+
+        // Subtask 1: Deep Research / Web retrieval (skip cleanly if already completed in prior resumed run)
         var collectedRefs = task.sourceReferences.toMutableList()
         var factsBlock = ""
         if (workingSubtasks[0].status != TaskSubtaskStatus.COMPLETED) {
@@ -366,11 +406,17 @@ class AutonomousTaskCoordinator(
                 handleConnectivityInterruption(task, "No validated internet connection before web research.")
                 return
             }
-            updateSubtaskCheckpoint(task, workingSubtasks, 0, TaskSubtaskStatus.RUNNING, "Fetching public sources...")
+            updateSubtaskCheckpoint(
+                task,
+                workingSubtasks,
+                0,
+                TaskSubtaskStatus.RUNNING,
+                if (isDeepMode) "Running multi-angle Deep Research..." else "Fetching public sources..."
+            )
 
             val report = if (task.targetUrls.isNotEmpty()) {
                 val docs = mutableListOf<String>()
-                for (url in task.targetUrls.take(3)) {
+                for (url in task.targetUrls.take(4)) {
                     when (val res = webResearchEngine.readUrl(url)) {
                         is WebResearchEngine.FetchOutcome.Success -> {
                             collectedRefs.add(TaskSourceReference(res.doc.title, res.doc.url))
@@ -393,22 +439,33 @@ class AutonomousTaskCoordinator(
                 }
                 docs.joinToString("\n\n")
             } else {
-                val researchReport = webResearchEngine.researchTopic(task.goalPrompt, maxSources = 3)
-                researchReport.sources.forEach { src ->
-                    collectedRefs.add(TaskSourceReference(src.title, src.url))
-                    scope.launch {
-                        repository.recordBrowserResearchHistory(
-                            BrowserResearchHistoryEntry(
-                                taskId = task.id,
-                                agentName = task.assignedAgentName,
-                                url = src.url,
-                                pageTitle = src.title,
-                                extractedFacts = src.retrievedFacts.take(4).joinToString(" | ")
-                            )
+                val deepResult = deepResearchEngine.executeResearch(
+                    topic = task.goalPrompt,
+                    deepMode = isDeepMode
+                ) { activity ->
+                    val lastStep = activity.steps.lastOrNull() ?: "Researching public sources..."
+                    appContext?.let { ctx ->
+                        ReminderNotificationHelper.showTaskProgressNotification(
+                            context = ctx,
+                            task = task,
+                            stepDescription = "$lastStep (${activity.sourcesCount} sources)",
+                            progressPercent = if (activity.finished) 65 else 35
                         )
                     }
                 }
-                researchReport.toStructuredFactsBlock()
+                for (citation in deepResult.citations) {
+                    collectedRefs.add(TaskSourceReference(citation.title, citation.url))
+                    repository.recordBrowserResearchHistory(
+                        BrowserResearchHistoryEntry(
+                            taskId = task.id,
+                            agentName = task.assignedAgentName,
+                            url = citation.url,
+                            pageTitle = citation.title,
+                            extractedFacts = citation.snippet.ifBlank { citation.title }.take(280)
+                        )
+                    )
+                }
+                deepResult.structuredContextBlock
             }
 
             factsBlock = report
@@ -417,13 +474,13 @@ class AutonomousTaskCoordinator(
                 workingSubtasks,
                 0,
                 TaskSubtaskStatus.COMPLETED,
-                "Gathered ${collectedRefs.distinctBy { it.url }.size} source reference(s)."
+                if (factsBlock.isNotBlank()) factsBlock else "Gathered ${collectedRefs.distinctBy { it.url }.size} source reference(s)."
             )
         } else {
             factsBlock = workingSubtasks[0].outputNote
         }
 
-        // Subtask 2+: AI Synthesis using configured online provider router
+        // Subtask 2+: AI Synthesis using configured online provider router & delegated agent instructions
         val synthesisIdx = workingSubtasks.lastIndex
         if (!networkChecker.isOnline()) {
             handleConnectivityInterruption(
@@ -433,13 +490,14 @@ class AutonomousTaskCoordinator(
             return
         }
 
-        updateSubtaskCheckpoint(task, workingSubtasks, synthesisIdx, TaskSubtaskStatus.RUNNING, "Synthesizing briefing...")
+        updateSubtaskCheckpoint(task, workingSubtasks, synthesisIdx, TaskSubtaskStatus.RUNNING, "Synthesizing findings (${task.assignedAgentName})...")
         val isMarket = task.category == TaskCategory.MARKET_RESEARCH ||
             task.goalPrompt.contains("market", ignoreCase = true)
 
         val prompt = buildString {
-            appendLine("Autonomous Scheduled Task: ${task.title}")
+            appendLine("Autonomous Background Task: ${task.title}")
             appendLine("Schedule slot: ${IstTime.formatFull(task.scheduledStartMs)} (IST)")
+            appendLine("Assigned Agent: ${task.assignedAgentName}")
             appendLine("User objective: ${task.goalPrompt}")
             if (factsBlock.isNotBlank()) {
                 appendLine("\nRetrieved public facts:\n$factsBlock")
@@ -449,13 +507,25 @@ class AutonomousTaskCoordinator(
             }
         }
 
+        val agentSystemNotes = buildString {
+            append("You are ${task.assignedAgentName} in J.A.R.V.I.S. (IST: ${IstTime.DISPLAY_LABEL}). ")
+            if (assignedAgent != null && assignedAgent.systemInstructions.isNotBlank()) {
+                append("Role instructions: ${assignedAgent.systemInstructions} ")
+            }
+            append("Summarize verified findings accurately with source citations and honest limitations. Never fabricate URLs or unperformed actions.")
+        }
+
         val outcome = providerRouter.routeAndComplete(
             AiChatRequest(
-                systemPrompt = "You are ${task.assignedAgentName} in J.A.R.V.I.S. (IST: ${IstTime.DISPLAY_LABEL}). Summarize findings concisely with verified URLs.",
+                systemPrompt = agentSystemNotes,
                 messages = listOf(AiChatMessage(role = AiRole.USER, content = prompt)),
-                requiredCapabilities = setOf(ModelCapability.CHAT),
+                requiredCapabilities = assignedAgent?.requiredCapabilities
+                    ?.filter { it == ModelCapability.CHAT || it == ModelCapability.REASONING }
+                    ?.toSet()
+                    ?.ifEmpty { setOf(ModelCapability.CHAT) }
+                    ?: setOf(ModelCapability.CHAT),
                 temperature = 0.25,
-                maxTokens = 1400
+                maxTokens = 1600
             )
         ) { }
 
@@ -474,17 +544,25 @@ class AutonomousTaskCoordinator(
                     } else {
                         errMsg
                     }
-                    repository.upsertScheduledTask(
-                        task.copy(
-                            status = AutonomousTaskStatus.FAILED,
-                            sourceReferences = collectedRefs.distinctBy { it.url },
-                            subtasks = workingSubtasks,
-                            errorMessage = completedPartialNote,
-                            retryCount = task.retryCount + 1,
-                            actualEndMs = System.currentTimeMillis(),
-                            updatedAtMs = System.currentTimeMillis()
-                        )
+                    val failedTask = task.copy(
+                        status = AutonomousTaskStatus.FAILED,
+                        sourceReferences = collectedRefs.distinctBy { it.url },
+                        subtasks = workingSubtasks,
+                        errorMessage = completedPartialNote,
+                        retryCount = task.retryCount + 1,
+                        actualEndMs = System.currentTimeMillis(),
+                        updatedAtMs = System.currentTimeMillis()
                     )
+                    repository.upsertScheduledTask(failedTask)
+                    appContext?.let { ctx ->
+                        ReminderNotificationHelper.cancelTaskProgressNotification(ctx, failedTask.id)
+                        ReminderNotificationHelper.showTaskInterruptedOrFailedNotification(
+                            context = ctx,
+                            task = failedTask,
+                            statusLabel = "Failed",
+                            reason = completedPartialNote
+                        )
+                    }
                 }
             }
 
@@ -892,13 +970,22 @@ class AutonomousTaskCoordinator(
 
     private suspend fun handleConnectivityInterruption(task: ScheduledTask, reason: String) {
         val now = System.currentTimeMillis()
-        repository.upsertScheduledTask(
-            task.copy(
-                status = AutonomousTaskStatus.WAITING_NETWORK,
-                interruptionReason = "Paused waiting for internet at ${IstTime.formatShort(now)}: $reason",
-                updatedAtMs = now
-            )
+        val waitingTask = task.copy(
+            status = AutonomousTaskStatus.WAITING_NETWORK,
+            interruptionReason = "Paused waiting for internet at ${IstTime.formatShort(now)}: $reason",
+            updatedAtMs = now
         )
+        repository.upsertScheduledTask(waitingTask)
+        appContext?.let { ctx ->
+            ReminderNotificationHelper.cancelTaskProgressNotification(ctx, task.id)
+            ReminderNotificationHelper.showTaskInterruptedOrFailedNotification(
+                context = ctx,
+                task = waitingTask,
+                statusLabel = "Waiting for Network",
+                reason = "Paused until internet connection returns. Progress checkpoint saved."
+            )
+            AutonomousTaskScheduler(ctx).enqueueOnlineRetryWorker()
+        }
     }
 
     private suspend fun saveResultArtifacts(
@@ -951,8 +1038,13 @@ class AutonomousTaskCoordinator(
                 resultDetails = task.resultSummary
             )
         )
+        // Deliver idempotently into the JARVIS conversation in Room so reopening/active chat shows results once
+        runCatching {
+            repository.deliverCompletedBackgroundTaskResultsToConversations()
+        }
         onTaskEventNotice("${task.title} completed (${IstTime.formatClock(task.actualEndMs ?: task.updatedAtMs)})")
         appContext?.let { ctx ->
+            ReminderNotificationHelper.cancelTaskProgressNotification(ctx, task.id)
             ReminderNotificationHelper.showTaskCompletedNotification(ctx, task)
         }
     }
@@ -976,6 +1068,16 @@ class AutonomousTaskCoordinator(
                     updatedAtMs = System.currentTimeMillis()
                 )
             )
+            appContext?.let { ctx ->
+                val done = subtasks.count { it.status == TaskSubtaskStatus.COMPLETED }
+                val pct = ((done * 100) / subtasks.size.coerceAtLeast(1)).coerceIn(5, 95)
+                ReminderNotificationHelper.showTaskProgressNotification(
+                    context = ctx,
+                    task = task,
+                    stepDescription = "${subtasks[index].title} (${status.label})",
+                    progressPercent = pct
+                )
+            }
         }
     }
 
@@ -1037,6 +1139,7 @@ class AutonomousTaskCoordinator(
             val keyVault = EncryptedKeyVault(appContext)
             val providerRepo = ProviderRepository(appContext, keyVault)
             val router = ProviderRouter(providerRepo)
+            val searchSettings = SearchSettingsRepository(appContext, keyVault)
             val repo = AssistantPersistenceRepository(appContext)
             val monitor = NetworkConnectivityMonitor(appContext)
             val screenEngine = ScreenUnderstandingEngine(context = appContext, providerRouter = router)
@@ -1046,7 +1149,7 @@ class AutonomousTaskCoordinator(
                 appContext = appContext,
                 repository = repo,
                 providerRouter = router,
-                webResearchEngine = WebResearchEngine(),
+                webResearchEngine = WebResearchEngine(searchSettings = searchSettings),
                 networkChecker = monitor,
                 agentRegistry = AgentRegistry(appContext),
                 deviceBridge = bridge

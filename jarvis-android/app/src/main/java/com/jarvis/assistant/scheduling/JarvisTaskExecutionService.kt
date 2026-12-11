@@ -84,6 +84,10 @@ class JarvisTaskExecutionService : Service() {
     }
 
     override fun onTaskRemoved(rootIntent: Intent?) {
+        // Hand off safely to WorkManager unique worker so closing UI/Recents never kills eligible tasks
+        runCatching {
+            AutonomousTaskScheduler(applicationContext).enqueueUniqueSweepWorker()
+        }
         JarvisTaskServiceState.setRunning(false)
         stopSelf()
         super.onTaskRemoved(rootIntent)

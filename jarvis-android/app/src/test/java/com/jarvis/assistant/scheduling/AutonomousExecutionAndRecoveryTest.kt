@@ -7,7 +7,11 @@ import androidx.sqlite.db.SupportSQLiteDatabase
 import androidx.sqlite.db.SupportSQLiteOpenHelper
 import androidx.sqlite.db.framework.FrameworkSQLiteOpenHelperFactory
 import androidx.test.core.app.ApplicationProvider
+import androidx.work.ListenableWorker
+import androidx.work.NetworkType
+import androidx.work.WorkInfo
 import androidx.work.WorkManager
+import androidx.work.testing.TestListenableWorkerBuilder
 import androidx.work.testing.WorkManagerTestInitHelper
 import com.jarvis.assistant.agents.AgentRegistry
 import com.jarvis.assistant.agents.WebResearchEngine
@@ -17,12 +21,17 @@ import com.jarvis.assistant.data.local.AssistantPersistenceRepository
 import com.jarvis.assistant.data.local.JarvisDatabase
 import com.jarvis.assistant.data.local.JarvisDatabaseMigrations
 import com.jarvis.assistant.domain.model.AutonomousTaskStatus
+import com.jarvis.assistant.domain.model.ChatConversation
+import com.jarvis.assistant.domain.model.ChatMessage
+import com.jarvis.assistant.domain.model.MessageSender
 import com.jarvis.assistant.domain.model.ModelCapability
 import com.jarvis.assistant.domain.model.ProviderKind
 import com.jarvis.assistant.domain.model.ScheduledTask
 import com.jarvis.assistant.domain.model.TaskCategory
 import com.jarvis.assistant.domain.model.TaskResourceLockGroup
+import com.jarvis.assistant.domain.model.TaskSourceReference
 import com.jarvis.assistant.domain.model.TaskSubtask
+import com.jarvis.assistant.domain.model.TaskSubtaskStatus
 import com.jarvis.assistant.security.EncryptedKeyVault
 import com.jarvis.assistant.security.SecretRedactor
 import com.jarvis.assistant.security.VaultCipher
@@ -139,7 +148,12 @@ class AutonomousExecutionAndRecoveryTest {
         helper.close()
 
         val migratedDb = Room.databaseBuilder(app, JarvisDatabase::class.java, dbName)
-            .addMigrations(JarvisDatabaseMigrations.MIGRATION_1_2, JarvisDatabaseMigrations.MIGRATION_2_3, JarvisDatabaseMigrations.MIGRATION_3_4)
+            .addMigrations(
+                JarvisDatabaseMigrations.MIGRATION_1_2,
+                JarvisDatabaseMigrations.MIGRATION_2_3,
+                JarvisDatabaseMigrations.MIGRATION_3_4,
+                JarvisDatabaseMigrations.MIGRATION_4_5
+            )
             .allowMainThreadQueries()
             .build()
 
@@ -336,5 +350,181 @@ class AutonomousExecutionAndRecoveryTest {
         } finally {
             server.shutdown()
         }
+    }
+
+    @Test
+    fun resumesFromSavedCheckpointWithoutRepeatingSubtaskAndDeliversChatResultIdempotently() = runBlocking {
+        val server = MockWebServer()
+        val webArticleHits = AtomicInteger(0)
+        val llmHits = AtomicInteger(0)
+
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                val path = request.path.orEmpty()
+                return when {
+                    path.contains("article") -> {
+                        webArticleHits.incrementAndGet()
+                        MockResponse().setResponseCode(200).setBody("<html><body><p>Should not be refetched</p></body></html>")
+                    }
+                    path.contains("chat/completions") -> {
+                        val hit = llmHits.incrementAndGet()
+                        MockResponse().setResponseCode(200)
+                            .setHeader("Content-Type", "application/json")
+                            .setBody("""{"id":"resume-$hit","choices":[{"index":0,"message":{"role":"assistant","content":"Resumed synthesis from checkpoint (#$hit)."}}]}""")
+                    }
+                    else -> MockResponse().setResponseCode(404)
+                }
+            }
+        }
+        server.start()
+
+        try {
+            repository.createConversation(
+                ChatConversation(
+                    id = "conv-main",
+                    title = "Primary Session",
+                    messages = listOf(
+                        ChatMessage(sender = MessageSender.USER, content = "Run research in background")
+                    )
+                )
+            )
+
+            val now = System.currentTimeMillis()
+            val taskId = "task-checkpoint-resume"
+            val sourceUrl = server.url("/article").toString()
+            val midFlightTask = ScheduledTask(
+                id = taskId,
+                title = "Deep AI Checkpoint Research",
+                description = "Resume synthesis after process kill",
+                goalPrompt = "Synthesize verified findings",
+                assignedAgentId = AgentRegistry.ID_RESEARCH,
+                assignedAgentName = "Research Agent",
+                category = TaskCategory.WEB_RESEARCH,
+                status = AutonomousTaskStatus.RUNNING,
+                scheduledStartMs = now - 60_000L,
+                actualStartMs = now - 45_000L,
+                targetUrls = listOf(sourceUrl),
+                sourceReferences = listOf(TaskSourceReference("Verified Article", sourceUrl)),
+                subtasks = listOf(
+                    TaskSubtask(
+                        taskId = taskId,
+                        orderIndex = 0,
+                        title = "Gather source context",
+                        status = TaskSubtaskStatus.COMPLETED,
+                        outputNote = "Cached verified facts from prior background pass."
+                    ),
+                    TaskSubtask(
+                        taskId = taskId,
+                        orderIndex = 1,
+                        title = "Synthesize briefing",
+                        status = TaskSubtaskStatus.PENDING
+                    )
+                )
+            )
+            repository.upsertScheduledTask(midFlightTask)
+
+            // 1. Simulate process termination recovery before coordinator resumes
+            val recoveredCount = repository.recoverInterruptedRunningTasks("Process restarted")
+            assertEquals(1, recoveredCount)
+            assertEquals(AutonomousTaskStatus.INTERRUPTED, repository.findScheduledTaskById(taskId)!!.status)
+
+            // 2. Resume via coordinator -> skips already-completed subtask 0 and completes cleanly
+            val coordinator = AutonomousTaskCoordinator(
+                appContext = null,
+                repository = repository,
+                providerRouter = buildTestRouter(server.url("/v1").toString()),
+                webResearchEngine = WebResearchEngine(allowPrivateHostsForTesting = true),
+                networkChecker = FakeNetworkChecker(online = true)
+            )
+            coordinator.processDueAndRecoverableTasks(nowMs = now)
+
+            val doneTask = repository.findScheduledTaskById(taskId)!!
+            assertEquals(AutonomousTaskStatus.COMPLETED, doneTask.status)
+            assertEquals(0, webArticleHits.get())
+            assertEquals(1, llmHits.get())
+
+            // 3. Concurrent conversation result delivery remains strictly idempotent (zero duplicate chat messages)
+            val deliveries = listOf(
+                async { repository.deliverCompletedBackgroundTaskResultsToConversations("conv-main") },
+                async { repository.deliverCompletedBackgroundTaskResultsToConversations("conv-main") },
+                async { repository.deliverCompletedBackgroundTaskResultsToConversations("conv-main") }
+            ).awaitAll()
+            assertTrue(deliveries.sum() <= 1)
+
+            val msgs = repository.loadConversations().first { it.id == "conv-main" }.messages
+            val matchingResultMsgs = msgs.filter { it.id == "bg-task-result-$taskId" }
+            assertEquals(1, matchingResultMsgs.size)
+            assertTrue(matchingResultMsgs.single().content.contains("Resumed synthesis from checkpoint"))
+            assertEquals(1, matchingResultMsgs.single().citations.size)
+        } finally {
+            server.shutdown()
+        }
+    }
+
+    @Test
+    fun workManagerSchedulesOnlineRetryPeriodicRecoveryAndEnforcesDisabledAgentBoundary() = runBlocking {
+        val scheduler = AutonomousTaskScheduler(app)
+        scheduler.enqueueOnlineRetryWorker()
+        scheduler.enqueueOnlineRetryWorker()
+        scheduler.enqueuePeriodicRecoveryWorker()
+        scheduler.enqueuePeriodicRecoveryWorker()
+
+        val wm = WorkManager.getInstance(app)
+        val onlineInfos = wm.getWorkInfosForUniqueWork(AutonomousTaskScheduler.SWEEP_ONLINE_WORK_NAME).get()
+        assertEquals(1, onlineInfos.size)
+        assertEquals(NetworkType.CONNECTED, onlineInfos.single().constraints.requiredNetworkType)
+
+        val periodicInfos = wm.getWorkInfosForUniqueWork(AutonomousTaskScheduler.PERIODIC_RECOVERY_WORK_NAME).get()
+        assertEquals(1, periodicInfos.size)
+
+        // Duplicate prevention check in persistence layer
+        val now = System.currentTimeMillis()
+        val activeTask = ScheduledTask(
+            id = "dup-check-1",
+            title = "AI Benchmark Digest",
+            description = "Research benchmarks",
+            goalPrompt = "Compare 2026 inference latency benchmarks",
+            assignedAgentId = AgentRegistry.ID_RESEARCH,
+            assignedAgentName = "Research Agent",
+            status = AutonomousTaskStatus.PENDING,
+            scheduledStartMs = now
+        )
+        repository.upsertScheduledTask(activeTask)
+        val dupFound = repository.findActiveDuplicateScheduledTask("  compare 2026 inference latency benchmarks ")
+        assertNotNull(dupFound)
+        assertEquals("dup-check-1", dupFound!!.id)
+
+        // Security / agent enablement enforcement: disabled agent must NEVER silently execute
+        val registry = AgentRegistry(File(tempDir, "agents_${System.nanoTime()}.json"))
+        registry.toggleEnabled(AgentRegistry.ID_DATA_COLLECTOR)
+        val disabledTask = ScheduledTask(
+            id = "disabled-agent-task",
+            title = "Blocked Collector Run",
+            description = "Should fail cleanly when agent disabled",
+            goalPrompt = "Collect metrics",
+            assignedAgentId = AgentRegistry.ID_DATA_COLLECTOR,
+            assignedAgentName = "Data Collection Agent",
+            status = AutonomousTaskStatus.PENDING,
+            scheduledStartMs = now - 5_000L
+        )
+        repository.upsertScheduledTask(disabledTask)
+
+        val coordinator = AutonomousTaskCoordinator(
+            appContext = null,
+            repository = repository,
+            providerRouter = buildTestRouter("http://127.0.0.1:9/v1"),
+            webResearchEngine = WebResearchEngine(allowPrivateHostsForTesting = true),
+            networkChecker = FakeNetworkChecker(online = true),
+            agentRegistry = registry
+        )
+        coordinator.processDueAndRecoverableTasks(specificTaskId = "disabled-agent-task", nowMs = now)
+        val afterBlocked = repository.findScheduledTaskById("disabled-agent-task")!!
+        assertEquals(AutonomousTaskStatus.FAILED, afterBlocked.status)
+        assertTrue(afterBlocked.errorMessage.orEmpty().contains("disabled", ignoreCase = true))
+
+        // WorkManager ListenableWorker direct execution sanity test
+        val worker = TestListenableWorkerBuilder<AutonomousTaskWorker>(app).build()
+        val workerResult = worker.doWork()
+        assertTrue(workerResult is ListenableWorker.Result.Success)
     }
 }

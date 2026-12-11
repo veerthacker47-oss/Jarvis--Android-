@@ -7,21 +7,27 @@ import androidx.room.PrimaryKey
 import com.jarvis.assistant.domain.model.AutonomousTaskStatus
 import com.jarvis.assistant.domain.model.BrowserResearchHistoryEntry
 import com.jarvis.assistant.domain.model.CapturedKnowledgeItem
+import com.jarvis.assistant.domain.model.ChatAttachment
 import com.jarvis.assistant.domain.model.ChatConversation
 import com.jarvis.assistant.domain.model.ChatMessage
 import com.jarvis.assistant.domain.model.ExecutionHistoryEntry
+import com.jarvis.assistant.domain.model.GeneratedImageArtifact
 import com.jarvis.assistant.domain.model.KnowledgeSourceType
+import com.jarvis.assistant.domain.model.MemoryCategory
 import com.jarvis.assistant.domain.model.MemoryEntry
 import com.jarvis.assistant.domain.model.MessageSender
 import com.jarvis.assistant.domain.model.NoteEntry
 import com.jarvis.assistant.domain.model.RecurrenceRule
 import com.jarvis.assistant.domain.model.ReminderEntry
+import com.jarvis.assistant.domain.model.ResearchActivitySummary
 import com.jarvis.assistant.domain.model.ScheduledTask
+import com.jarvis.assistant.domain.model.SourceCitation
 import com.jarvis.assistant.domain.model.TaskCategory
 import com.jarvis.assistant.domain.model.TaskResourceLockGroup
 import com.jarvis.assistant.domain.model.TaskSourceReference
 import com.jarvis.assistant.domain.model.TaskSubtask
 import com.jarvis.assistant.domain.model.TaskSubtaskStatus
+import com.jarvis.assistant.domain.model.TimerEntry
 import com.jarvis.assistant.domain.model.VerificationStatus
 import com.jarvis.assistant.domain.model.WhatsAppActionLogEntry
 import com.jarvis.assistant.domain.model.WhatsAppActionOutcomeStatus
@@ -66,17 +72,40 @@ data class ChatMessageEntity(
     val timestampMs: Long,
     val viaVoice: Boolean,
     val providerUsed: String?,
-    val modelUsed: String?
+    val modelUsed: String?,
+    val attachmentsJson: String = "[]",
+    val generatedImagesJson: String = "[]",
+    val researchMetaJson: String? = null,
+    val citationsJson: String = "[]"
 ) {
-    fun toDomain(): ChatMessage = ChatMessage(
-        id = id,
-        sender = runCatching { MessageSender.valueOf(sender) }.getOrDefault(MessageSender.ASSISTANT),
-        content = content,
-        timestampMs = timestampMs,
-        viaVoice = viaVoice,
-        providerUsed = providerUsed,
-        modelUsed = modelUsed
-    )
+    fun toDomain(): ChatMessage {
+        val attachments = runCatching {
+            entityJson.decodeFromString<List<ChatAttachment>>(attachmentsJson)
+        }.getOrDefault(emptyList())
+        val generatedImages = runCatching {
+            entityJson.decodeFromString<List<GeneratedImageArtifact>>(generatedImagesJson)
+        }.getOrDefault(emptyList())
+        val researchActivity = researchMetaJson?.takeIf { it.isNotBlank() }?.let { raw ->
+            runCatching { entityJson.decodeFromString<ResearchActivitySummary>(raw) }.getOrNull()
+        }
+        val citations = runCatching {
+            entityJson.decodeFromString<List<SourceCitation>>(citationsJson)
+        }.getOrDefault(emptyList())
+
+        return ChatMessage(
+            id = id,
+            sender = runCatching { MessageSender.valueOf(sender) }.getOrDefault(MessageSender.ASSISTANT),
+            content = content,
+            timestampMs = timestampMs,
+            viaVoice = viaVoice,
+            providerUsed = providerUsed,
+            modelUsed = modelUsed,
+            attachments = attachments,
+            generatedImages = generatedImages,
+            researchActivity = researchActivity,
+            citations = citations
+        )
+    }
 
     companion object {
         fun fromDomain(conversationId: String, msg: ChatMessage): ChatMessageEntity = ChatMessageEntity(
@@ -87,7 +116,11 @@ data class ChatMessageEntity(
             timestampMs = msg.timestampMs,
             viaVoice = msg.viaVoice,
             providerUsed = msg.providerUsed,
-            modelUsed = msg.modelUsed
+            modelUsed = msg.modelUsed,
+            attachmentsJson = entityJson.encodeToString(msg.attachments),
+            generatedImagesJson = entityJson.encodeToString(msg.generatedImages),
+            researchMetaJson = msg.researchActivity?.let { entityJson.encodeToString(it) },
+            citationsJson = entityJson.encodeToString(msg.citations)
         )
     }
 }
@@ -100,21 +133,73 @@ data class MemoryEntity(
     @PrimaryKey val id: String,
     val category: String,
     val content: String,
-    val updatedAtMs: Long
+    val updatedAtMs: Long,
+    val canonicalCategory: String = MemoryCategory.USER_MEMORY.name,
+    val source: String = "manual",
+    val pinned: Boolean = false
 ) {
-    fun toDomain(): MemoryEntry = MemoryEntry(
-        id = id,
-        category = category,
-        content = content,
-        updatedAtMs = updatedAtMs
-    )
+    fun toDomain(): MemoryEntry {
+        val parsedScope = runCatching { MemoryCategory.valueOf(canonicalCategory) }
+            .getOrElse { MemoryCategory.fromLabel(category) }
+        return MemoryEntry(
+            id = id,
+            category = category,
+            content = content,
+            updatedAtMs = updatedAtMs,
+            canonicalCategory = parsedScope,
+            source = source,
+            pinned = pinned
+        )
+    }
 
     companion object {
         fun fromDomain(entry: MemoryEntry): MemoryEntity = MemoryEntity(
             id = entry.id,
             category = entry.category,
             content = entry.content,
-            updatedAtMs = entry.updatedAtMs
+            updatedAtMs = entry.updatedAtMs,
+            canonicalCategory = entry.canonicalCategory.name,
+            source = entry.source,
+            pinned = entry.pinned
+        )
+    }
+}
+
+@Entity(
+    tableName = "timers",
+    indices = [Index(value = ["targetEpochMs"])]
+)
+data class TimerEntity(
+    @PrimaryKey val id: String,
+    val label: String,
+    val durationMs: Long,
+    val targetEpochMs: Long,
+    val completed: Boolean = false,
+    val cancelled: Boolean = false,
+    val createdAtMs: Long = 0L,
+    val statusNote: String = "Running"
+) {
+    fun toDomain(): TimerEntry = TimerEntry(
+        id = id,
+        label = label,
+        durationMs = durationMs,
+        targetEpochMs = targetEpochMs,
+        completed = completed,
+        cancelled = cancelled,
+        createdAtMs = createdAtMs,
+        statusNote = statusNote
+    )
+
+    companion object {
+        fun fromDomain(entry: TimerEntry): TimerEntity = TimerEntity(
+            id = entry.id,
+            label = entry.label,
+            durationMs = entry.durationMs,
+            targetEpochMs = entry.targetEpochMs,
+            completed = entry.completed,
+            cancelled = entry.cancelled,
+            createdAtMs = entry.createdAtMs,
+            statusNote = entry.statusNote
         )
     }
 }

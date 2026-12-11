@@ -66,6 +66,10 @@ object TaskPlanningEngine {
         """(?i)\b(another task|some task|something else|other work|tbd)\b"""
     )
 
+    private val backgroundCueRegex = Regex(
+        """(?i)\b(in\s+the\s+background|in\s+background|run\s+in\s+background|continue\s+in\s+background|process\s+in\s+background|when\s+i\s+switch\s+apps?|even\s+if\s+i\s+close)\b"""
+    )
+
     fun isLikelyAutonomousTaskPlanCommand(input: String): Boolean {
         val lower = input.trim().lowercase(Locale.ENGLISH)
         if (lower.isEmpty()) return false
@@ -77,6 +81,19 @@ object TaskPlanningEngine {
             raw.contains("am") || raw.contains("pm") || raw.contains(":") || raw.startsWith("at ")
         }
         if (timeMatches >= 2) return true
+        if (backgroundCueRegex.containsMatchIn(lower) && (
+                lower.contains("research") ||
+                    lower.contains("report") ||
+                    lower.contains("analy") ||
+                    lower.contains("task") ||
+                    lower.contains("news") ||
+                    lower.contains("market") ||
+                    lower.contains("search") ||
+                    lower.contains("agent")
+                )
+        ) {
+            return true
+        }
         return scheduleCueRegex.containsMatchIn(lower) && (
             lower.contains("research") ||
                 lower.contains("tradingview") ||
@@ -137,14 +154,18 @@ object TaskPlanningEngine {
                 missingInfoNotes.add("Task ${index + 1} ('${cleanClause.take(40)}'): ${parsedTime.ambiguityNote}")
             }
 
-            var scheduledZdt = parsedTime.zdt ?: run {
+            val wantsImmediateBackground = backgroundCueRegex.containsMatchIn(raw) && parsedTime.zdt == null
+            var scheduledZdt = parsedTime.zdt ?: if (wantsImmediateBackground) {
+                nowZdt.plusSeconds((index + 1) * 2L)
+            } else {
                 val offsetMin = (index + 1) * 15L
                 nowZdt.plusMinutes(offsetMin)
             }
             if (!parsedTime.explicitDateMentioned &&
                 index == 0 &&
                 !scheduledZdt.isAfter(nowZdt) &&
-                parsedTime.relativeApplied.not()
+                parsedTime.relativeApplied.not() &&
+                !wantsImmediateBackground
             ) {
                 // Single today task whose clock time already passed -> roll safely to tomorrow IST
                 scheduledZdt = scheduledZdt.plusDays(1)

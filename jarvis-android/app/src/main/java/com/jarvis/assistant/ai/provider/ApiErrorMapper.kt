@@ -36,6 +36,19 @@ object ApiErrorMapper {
                 FailureKind.QUOTA_EXHAUSTED
             statusCode == 401 || statusCode == 403 || lower.contains("invalid api key") || lower.contains("unauthorized") ->
                 FailureKind.AUTH_ERROR
+            (statusCode == 400 || statusCode == 404 || statusCode == 422) && (
+                lower.contains("does not support tool") ||
+                    lower.contains("tool use is not supported") ||
+                    lower.contains("tools are not supported") ||
+                    lower.contains("function calling is not") ||
+                    lower.contains("does not support function") ||
+                    lower.contains("no endpoints found that support tool") ||
+                    lower.contains("support image input") ||
+                    lower.contains("does not support vision") ||
+                    lower.contains("multimodal") ||
+                    lower.contains("unknown parameter: tools")
+                ) ->
+                FailureKind.CAPABILITY_MISMATCH
             statusCode in 500..599 || statusCode == 408 ->
                 FailureKind.SERVICE_ERROR
             else ->
@@ -46,6 +59,7 @@ object ApiErrorMapper {
             FailureKind.RATE_LIMIT -> "$providerName rate limit reached (HTTP $statusCode). Switching to backup key/provider."
             FailureKind.QUOTA_EXHAUSTED -> "$providerName quota exhausted (HTTP $statusCode). Switching to backup key/provider."
             FailureKind.AUTH_ERROR -> "$providerName rejected API credentials (HTTP $statusCode). Check your API key."
+            FailureKind.CAPABILITY_MISMATCH -> "$providerName model reported unsupported capability (tools/vision) (HTTP $statusCode)${if (safeDetail.isNotBlank()) ": $safeDetail" else "."}"
             FailureKind.SERVICE_ERROR -> "$providerName service temporarily unavailable (HTTP $statusCode)."
             else -> "$providerName request failed (HTTP $statusCode)${if (safeDetail.isNotBlank()) ": $safeDetail" else "."}"
         }

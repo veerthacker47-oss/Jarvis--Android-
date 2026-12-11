@@ -55,6 +55,12 @@ enum class PermissionItemId(
         optional = true,
         rationale = "Explains Samsung/Android 16 battery optimization policies so hands-free voice or scheduled tasks are not killed aggressively while active.",
         declinedImpact = "Battery saver stays strict; active tasks run whenever the app is foregrounded or via Android-scheduled windows."
+    ),
+    CAMERA(
+        title = "Camera (CAMERA)",
+        optional = true,
+        rationale = "Used only when you capture a photo for chat or open the authorized Combined Live Camera + Voice session.",
+        declinedImpact = "You can still pick saved photos/videos from your gallery; live camera vision stays disabled."
     )
 }
 
@@ -68,6 +74,7 @@ object PermissionCatalog {
 
     fun isGranted(item: PermissionItemId, snapshot: PermissionSnapshot): Boolean = when (item) {
         PermissionItemId.MICROPHONE -> snapshot.microphoneGranted
+        PermissionItemId.CAMERA -> snapshot.cameraGranted
         PermissionItemId.NOTIFICATIONS -> snapshot.notificationsGranted
         PermissionItemId.ACCESSIBILITY -> snapshot.accessibilityEnabled
         PermissionItemId.OVERLAY -> snapshot.overlayGranted

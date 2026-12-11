@@ -13,6 +13,7 @@ workRuntime = "2.10.0"
 room = "2.7.0"
 mlkitTextRecognition = "16.0.1"
 jsoup = "1.18.3"
+camerax = "1.4.1"
 junit = "4.13.2"
 androidxTestCore = "1.6.1"
 androidxTestExt = "1.2.1"
@@ -53,6 +54,10 @@ androidx-room-testing = { group = "androidx.room", name = "room-testing", versio
 
 mlkit-text-recognition = { group = "com.google.mlkit", name = "text-recognition", version.ref = "mlkitTextRecognition" }
 jsoup = { group = "org.jsoup", name = "jsoup", version.ref = "jsoup" }
+androidx-camera-core = { group = "androidx.camera", name = "camera-core", version.ref = "camerax" }
+androidx-camera-camera2 = { group = "androidx.camera", name = "camera-camera2", version.ref = "camerax" }
+androidx-camera-lifecycle = { group = "androidx.camera", name = "camera-lifecycle", version.ref = "camerax" }
+androidx-camera-view = { group = "androidx.camera", name = "camera-view", version.ref = "camerax" }
 
 junit = { group = "junit", name = "junit", version.ref = "junit" }
 androidx-test-core-ktx = { group = "androidx.test", name = "core-ktx", version.ref = "androidxTestCore" }

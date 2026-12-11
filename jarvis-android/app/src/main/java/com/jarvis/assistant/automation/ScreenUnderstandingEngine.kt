@@ -134,10 +134,12 @@ class ScreenUnderstandingEngine(
         }
 
         var ocrText = ""
+        var capturedImageBase64: String? = null
         if (includeOcrScreenshot) {
             when (val axShot = accessibilityScreenshotProvider()) {
                 is ScreenshotOutcome.Success -> {
                     try {
+                        capturedImageBase64 = encodeBitmapBoundedJpeg(axShot.bitmap)
                         val ocr = ocrRecognizer.recognizeCapture(axShot)
                         ocrText = DeviceSecurityGuard.redactSensitiveText(ocr.getOrNull())
                         if (ocrText.isNotBlank()) {
@@ -155,6 +157,7 @@ class ScreenUnderstandingEngine(
                         when (val mpShot = mediaProjectionCaptureProvider()) {
                             is ScreenshotOutcome.Success -> {
                                 try {
+                                    capturedImageBase64 = encodeBitmapBoundedJpeg(mpShot.bitmap)
                                     val ocr = ocrRecognizer.recognizeCapture(mpShot)
                                     ocrText = DeviceSecurityGuard.redactSensitiveText(ocr.getOrNull())
                                     if (ocrText.isNotBlank()) {
@@ -198,20 +201,26 @@ class ScreenUnderstandingEngine(
             }
         }.trim()
 
+        val hasPasswordFields = treeSnapshot?.containsSensitiveFields == true
         val authReason = DeviceSecurityGuard.containsRestrictedAuthOrChallenge(combined)
+        val safeVisionImage = if (hasPasswordFields || authReason != null) null else capturedImageBase64
         val explanation = when {
             authReason != null -> {
                 limitations.add("Protected authentication/challenge screen detected ($authReason); AI explanation skipped.")
                 null
             }
-            !explainPrompt.isNullOrBlank() && combined.isNotBlank() -> {
-                askAiToExplain(explainPrompt, combined)
+            !explainPrompt.isNullOrBlank() && (combined.isNotBlank() || safeVisionImage != null) -> {
+                askAiToExplain(
+                    question = explainPrompt,
+                    screenContent = combined.ifBlank { "No UI tree or OCR text extracted; analyze attached screenshot directly." },
+                    imageBase64Jpeg = safeVisionImage
+                )
             }
             else -> null
         }
 
         ScreenUnderstandingResult(
-            success = combined.isNotBlank(),
+            success = combined.isNotBlank() || safeVisionImage != null,
             sourcesUsed = sources,
             foregroundPackage = treeSnapshot?.packageName,
             extractedText = ocrText,
@@ -225,7 +234,11 @@ class ScreenUnderstandingEngine(
         )
     }
 
-    private suspend fun askAiToExplain(question: String, screenContent: String): String? {
+    private suspend fun askAiToExplain(
+        question: String,
+        screenContent: String,
+        imageBase64Jpeg: String? = null
+    ): String? {
         val router = providerRouter ?: return null
         val prompt = buildString {
             appendLine("Explain the visible screen content clearly and concisely for the user.")
@@ -233,17 +246,58 @@ class ScreenUnderstandingEngine(
             appendLine()
             appendLine(screenContent)
         }
-        val request = AiChatRequest(
-            systemPrompt = "You are J.A.R.V.I.S. Describe only what is grounded in the provided UI tree and OCR text. Never fabricate unseen UI controls or sensitive credentials.",
+        val sysPrompt = "You are J.A.R.V.I.S. Describe only what is grounded in the provided UI tree, OCR text, and attached screen image. Never fabricate unseen UI controls or sensitive credentials."
+        if (!imageBase64Jpeg.isNullOrBlank()) {
+            val visionRequest = AiChatRequest(
+                systemPrompt = sysPrompt,
+                messages = listOf(
+                    AiChatMessage(
+                        role = AiRole.USER,
+                        content = prompt,
+                        imageBase64Jpeg = imageBase64Jpeg
+                    )
+                ),
+                requiredCapabilities = setOf(ModelCapability.CHAT, ModelCapability.VISION),
+                temperature = 0.2,
+                maxTokens = 800
+            )
+            when (val res = router.routeAndComplete(visionRequest) { }) {
+                is ProviderRouter.RoutingOutcome.Success -> return DeviceSecurityGuard.redactSensitiveText(res.response.text)
+                is ProviderRouter.RoutingOutcome.Failure -> Unit // Fall back to text-only chat below
+            }
+        }
+        val textRequest = AiChatRequest(
+            systemPrompt = sysPrompt,
             messages = listOf(AiChatMessage(role = AiRole.USER, content = prompt)),
             requiredCapabilities = setOf(ModelCapability.CHAT),
             temperature = 0.2,
             maxTokens = 700
         )
-        return when (val res = router.routeAndComplete(request) { }) {
+        return when (val res = router.routeAndComplete(textRequest) { }) {
             is ProviderRouter.RoutingOutcome.Success -> DeviceSecurityGuard.redactSensitiveText(res.response.text)
             is ProviderRouter.RoutingOutcome.Failure -> null
         }
+    }
+
+    private fun encodeBitmapBoundedJpeg(bitmap: Bitmap?): String? {
+        if (bitmap == null || bitmap.isRecycled) return null
+        return runCatching {
+            val maxDim = 1024
+            val w = bitmap.width.coerceAtLeast(1)
+            val h = bitmap.height.coerceAtLeast(1)
+            val scale = minOf(1f, maxDim.toFloat() / maxOf(w, h).toFloat())
+            val scaled = if (scale < 0.99f) {
+                Bitmap.createScaledBitmap(bitmap, (w * scale).toInt().coerceAtLeast(1), (h * scale).toInt().coerceAtLeast(1), true)
+            } else {
+                bitmap
+            }
+            val out = java.io.ByteArrayOutputStream()
+            scaled.compress(Bitmap.CompressFormat.JPEG, 76, out)
+            if (scaled !== bitmap) scaled.recycle()
+            val bytes = out.toByteArray()
+            if (bytes.isEmpty() || bytes.size > 1_500_000) null
+            else android.util.Base64.encodeToString(bytes, android.util.Base64.NO_WRAP)
+        }.getOrNull()
     }
 
     companion object {

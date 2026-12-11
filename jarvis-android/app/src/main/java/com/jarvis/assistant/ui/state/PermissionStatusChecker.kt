@@ -27,6 +27,11 @@ object PermissionStatusChecker {
             Manifest.permission.RECORD_AUDIO
         ) == PackageManager.PERMISSION_GRANTED
 
+        val camera = ContextCompat.checkSelfPermission(
+            context,
+            Manifest.permission.CAMERA
+        ) == PackageManager.PERMISSION_GRANTED
+
         val notifications = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             ContextCompat.checkSelfPermission(
                 context,
@@ -64,18 +69,21 @@ object PermissionStatusChecker {
 
         return PermissionSnapshot(
             microphoneGranted = mic,
+            cameraGranted = camera,
             notificationsGranted = notifications,
             accessibilityEnabled = accessibility,
             overlayGranted = overlay,
             exactAlarmAllowed = exactAlarm,
             notificationAccessEnabled = notificationListener,
             screenCaptureConsented = ScreenCaptureConsentManager.consentGranted.value,
+            screenCaptureNeedsReauth = ScreenCaptureConsentManager.needsReauth.value,
             ignoringBatteryOptimizations = ignoringBattery,
             overlayFeatureEnabled = overlayFeatureEnabled && overlay,
             notificationPolicyEnabled = notifPolicy.isReaderEnabled(),
             notificationAllowedPackages = notifPolicy.allowedPackages(),
             declinedOptionalIds = declinedOptionalIds,
             continuousAwarenessEnabled = awarenessPolicy.isAwarenessEnabled(),
+            awarenessPausedUntilMs = awarenessPolicy.pausedUntilMs(),
             authorizedAwarenessPackages = awarenessPolicy.authorizedPackages()
         )
     }

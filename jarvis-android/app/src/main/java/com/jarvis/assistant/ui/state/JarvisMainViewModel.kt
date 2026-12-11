@@ -2,6 +2,7 @@ package com.jarvis.assistant.ui.state
 
 import android.app.Application
 import android.content.Intent
+import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.jarvis.assistant.agents.AgentOrchestrator
@@ -9,9 +10,15 @@ import com.jarvis.assistant.agents.AgentRegistry
 import com.jarvis.assistant.agents.AgentWorkspaceBridge
 import com.jarvis.assistant.agents.ApprovalDecision
 import com.jarvis.assistant.agents.ApprovalGate
+import com.jarvis.assistant.agents.ChatToolExecutor
+import com.jarvis.assistant.agents.DeepResearchEngine
+import com.jarvis.assistant.agents.DeepResearchResult
 import com.jarvis.assistant.agents.ToolSandbox
 import com.jarvis.assistant.agents.WebResearchEngine
 import com.jarvis.assistant.ai.ConversationEngine
+import com.jarvis.assistant.ai.ImageGenerationClient
+import com.jarvis.assistant.ai.JarvisCapabilitySnapshot
+import com.jarvis.assistant.ai.JarvisSystemProfile
 import com.jarvis.assistant.ai.routing.ProviderRepository
 import com.jarvis.assistant.ai.routing.ProviderRouter
 import com.jarvis.assistant.automation.AccessibilityBridge
@@ -30,22 +37,30 @@ import com.jarvis.assistant.domain.model.AgentRun
 import com.jarvis.assistant.domain.model.AgentRunStatus
 import com.jarvis.assistant.domain.model.AssistantPhase
 import com.jarvis.assistant.domain.model.AutonomousTaskStatus
+import com.jarvis.assistant.domain.model.ChatAttachment
 import com.jarvis.assistant.domain.model.ChatConversation
 import com.jarvis.assistant.domain.model.ChatMessage
 import com.jarvis.assistant.domain.model.ExecutionHistoryEntry
+import com.jarvis.assistant.domain.model.GeneratedImageArtifact
 import com.jarvis.assistant.domain.model.KnowledgeSourceType
+import com.jarvis.assistant.domain.model.MemoryCategory
 import com.jarvis.assistant.domain.model.MessageSender
 import com.jarvis.assistant.domain.model.ModelCapability
 import com.jarvis.assistant.domain.model.ProviderKind
 import com.jarvis.assistant.domain.model.RecurrenceRule
 import com.jarvis.assistant.domain.model.ReminderEntry
+import com.jarvis.assistant.domain.model.ResearchActivitySummary
 import com.jarvis.assistant.domain.model.ScheduledTask
+import com.jarvis.assistant.domain.model.SourceCitation
 import com.jarvis.assistant.domain.model.TaskCategory
 import com.jarvis.assistant.domain.model.TaskResourceLockGroup
+import com.jarvis.assistant.domain.model.TimerEntry
 import com.jarvis.assistant.domain.model.VerificationStatus
 import com.jarvis.assistant.domain.model.WhatsAppWatchRule
 import com.jarvis.assistant.knowledge.AutomaticKnowledgeCaptureEngine
+import com.jarvis.assistant.media.MediaAttachmentProcessor
 import com.jarvis.assistant.planning.TaskPlanningEngine
+import com.jarvis.assistant.research.SearchSettingsRepository
 import com.jarvis.assistant.scheduling.AutonomousTaskCoordinator
 import com.jarvis.assistant.scheduling.AutonomousTaskScheduler
 import com.jarvis.assistant.scheduling.NaturalLanguageReminderParser
@@ -54,6 +69,7 @@ import com.jarvis.assistant.scheduling.ParsedReminderSchedule
 import com.jarvis.assistant.scheduling.ReminderNotificationHelper
 import com.jarvis.assistant.scheduling.ReminderParseOutcome
 import com.jarvis.assistant.scheduling.ReminderScheduler
+import com.jarvis.assistant.scheduling.TimerScheduler
 import com.jarvis.assistant.security.EncryptedKeyVault
 import com.jarvis.assistant.security.SecretRedactor
 import com.jarvis.assistant.time.IstTime
@@ -61,35 +77,44 @@ import com.jarvis.assistant.voice.VoiceSessionCoordinator
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
+import java.io.File
 import java.time.Instant
 import java.time.ZonedDateTime
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicReference
 
 class JarvisMainViewModel(application: Application) : AndroidViewModel(application) {
 
     private val keyVault = EncryptedKeyVault(application)
     private val providerRepository = ProviderRepository(application, keyVault)
     private val providerRouter = ProviderRouter(providerRepository)
-    private val conversationEngine = ConversationEngine(providerRouter)
+    private val searchSettings = SearchSettingsRepository(application, keyVault)
 
     private val persistenceRepo = AssistantPersistenceRepository(application)
     private val reminderScheduler = ReminderScheduler(application)
+    private val timerScheduler = TimerScheduler(application)
     private val taskScheduler = AutonomousTaskScheduler(application)
     private val networkMonitor = NetworkConnectivityMonitor(application)
     private val taskCoordinator = AutonomousTaskCoordinator.shared(application)
 
     private val agentRegistry = AgentRegistry(application)
     private val approvalGate = ApprovalGate()
-    private val webResearchEngine = WebResearchEngine()
+    private val webResearchEngine = WebResearchEngine(searchSettings = searchSettings)
+    private val deepResearchEngine = DeepResearchEngine(webResearchEngine)
+    private val mediaProcessor = MediaAttachmentProcessor(application)
+    private val imageGenClient = ImageGenerationClient(application, providerRouter)
+    private val latestLiveCameraFrame = AtomicReference<String?>(null)
 
-    private val workspaceBridge = object : AgentWorkspaceBridge {
+    private val workspaceBridge: AgentWorkspaceBridge = object : AgentWorkspaceBridge {
         override fun saveNote(title: String, body: String): String {
             saveNote(existingId = null, title = title, body = body)
             return "Saved note '$title'."
@@ -185,6 +210,102 @@ class JarvisMainViewModel(application: Application) : AndroidViewModel(applicati
                 .take(10)
                 .map { "[${it.sourceApp} • ${it.topic}] ${it.title}: ${it.summary.take(180)}" }
         }
+
+        override fun createTimer(label: String, durationSeconds: Long): String {
+            return createAndScheduleTimerSync(label, durationSeconds)
+        }
+
+        override fun listActiveTimers(): String {
+            val active = _uiState.value.timers.filter { !it.completed && !it.cancelled }
+            return if (active.isEmpty()) {
+                "No active countdown timers."
+            } else {
+                val now = System.currentTimeMillis()
+                active.joinToString("\n") { timer ->
+                    val remSec = ((timer.targetEpochMs - now) / 1000L).coerceAtLeast(0L)
+                    "- ${timer.label}: ${formatDurationShort(remSec)} remaining (${timer.statusNote})"
+                }
+            }
+        }
+
+        override suspend fun runDeepResearch(query: String, deep: Boolean): DeepResearchResult? {
+            return deepResearchEngine.executeResearch(query, deepMode = deep)
+        }
+
+        override suspend fun generateImageArtifact(
+            prompt: String,
+            aspectRatio: String
+        ): ImageGenerationClient.GenerationOutcome? {
+            return imageGenClient.generateImage(prompt, aspectRatio)
+        }
+
+        override suspend fun scheduleBackgroundTask(
+            title: String,
+            goal: String,
+            agentNameOrId: String?,
+            delayMinutes: Long
+        ): String {
+            val cleanGoal = SecretRedactor.redact(goal.trim())
+            if (cleanGoal.isEmpty()) {
+                return "Background task goal cannot be blank."
+            }
+            val existing = withContext(Dispatchers.IO) {
+                persistenceRepo.findActiveDuplicateScheduledTask(cleanGoal)
+            }
+            if (existing != null) {
+                taskScheduler.enqueueUniqueSweepWorker(existing.id)
+                return "An active background task already exists for this goal: '${existing.title}' (${existing.status.label})."
+            }
+
+            val now = System.currentTimeMillis()
+            val plannedOutcome = TaskPlanningEngine.planFromNaturalLanguage(cleanGoal, agentRegistry, now)
+            val baseTask = plannedOutcome.tasks.firstOrNull()
+            val requestedAgent = agentNameOrId?.takeIf { it.isNotBlank() }?.let { query ->
+                agentRegistry.snapshot().firstOrNull {
+                    it.id.equals(query, ignoreCase = true) ||
+                        it.name.equals(query, ignoreCase = true) ||
+                        it.name.contains(query, ignoreCase = true)
+                }
+            }
+            val startAt = if (delayMinutes > 0L) now + (delayMinutes * 60_000L) else now + 1_000L
+            val initialStatus = if (delayMinutes > 0L) AutonomousTaskStatus.SCHEDULED else AutonomousTaskStatus.PENDING
+            val newTask = if (baseTask != null) {
+                baseTask.copy(
+                    title = title.trim().ifBlank { baseTask.title }.take(68),
+                    goalPrompt = cleanGoal,
+                    assignedAgentId = requestedAgent?.id ?: baseTask.assignedAgentId,
+                    assignedAgentName = requestedAgent?.name ?: baseTask.assignedAgentName,
+                    scheduledStartMs = startAt,
+                    status = initialStatus,
+                    updatedAtMs = now
+                )
+            } else {
+                val fallbackAgent = requestedAgent ?: agentRegistry.findById(AgentRegistry.ID_RESEARCH)
+                ScheduledTask(
+                    title = title.trim().ifBlank { cleanGoal.take(64) },
+                    description = cleanGoal,
+                    goalPrompt = cleanGoal,
+                    assignedAgentId = fallbackAgent?.id ?: AgentRegistry.ID_RESEARCH,
+                    assignedAgentName = fallbackAgent?.name ?: "Research Agent",
+                    category = TaskCategory.WEB_RESEARCH,
+                    scheduledStartMs = startAt,
+                    status = initialStatus,
+                    timezoneId = IstTime.ZONE_ID_STRING,
+                    createdAtMs = now,
+                    updatedAtMs = now
+                )
+            }
+
+            withContext(Dispatchers.IO) {
+                persistenceRepo.upsertScheduledTask(newTask)
+                taskScheduler.scheduleTask(newTask, now)
+                if (delayMinutes == 0L) {
+                    taskScheduler.enqueueUniqueSweepWorker(newTask.id)
+                }
+            }
+            taskCoordinator.triggerImmediateSweep(newTask.id)
+            return "Queued persistent background task '${newTask.title}' (${newTask.assignedAgentName}). It will continue safely in WorkManager even if you close JARVIS or switch apps, and deliver results here upon completion."
+        }
     }
 
     private val notificationPolicy = NotificationAccessPolicy(application)
@@ -266,6 +387,27 @@ class JarvisMainViewModel(application: Application) : AndroidViewModel(applicati
                 )
             }
         }
+    )
+
+    private val chatToolExecutor = ChatToolExecutor(
+        deepResearchEngine = deepResearchEngine,
+        webResearch = webResearchEngine,
+        workspaceBridge = workspaceBridge,
+        deviceBridge = deviceAutomationBridge,
+        approvalGate = approvalGate,
+        agentRegistry = agentRegistry,
+        agentOrchestrator = agentOrchestrator,
+        imageGenClient = imageGenClient,
+        onApprovalStateChanged = { req ->
+            _uiState.update { it.copy(pendingApproval = req) }
+        }
+    )
+
+    private val conversationEngine = ConversationEngine(
+        router = providerRouter,
+        deepResearchEngine = deepResearchEngine,
+        chatToolExecutor = chatToolExecutor,
+        capabilitySnapshotProvider = { buildCapabilitySnapshot() }
     )
 
     private var activeTurnJob: Job? = null
@@ -368,6 +510,33 @@ class JarvisMainViewModel(application: Application) : AndroidViewModel(applicati
                 _uiState.update { it.copy(liveVoicePartial = partial) }
             }
         }
+        viewModelScope.launch {
+            searchSettings.snapshot.collect { snap ->
+                _uiState.update {
+                    it.copy(
+                        tavilyConfigured = snap.tavilyConfigured,
+                        braveConfigured = snap.braveConfigured,
+                        searchModeSummary = snap.activeSummary()
+                    )
+                }
+            }
+        }
+        viewModelScope.launch {
+            ScreenCaptureConsentManager.needsReauth.collect {
+                refreshPermissions()
+            }
+        }
+        viewModelScope.launch {
+            while (isActive) {
+                val hasActiveTimer = _uiState.value.activeTimersCount > 0
+                if (hasActiveTimer) {
+                    _uiState.update { it.copy(timerTickerEpochMs = System.currentTimeMillis()) }
+                    delay(1_000L)
+                } else {
+                    delay(3_000L)
+                }
+            }
+        }
         viewModelScope.launch(Dispatchers.IO) {
             AccessibilityBridge.observationEvents.collect { event ->
                 if (awarenessPolicy.isPackageAuthorized(event.packageName, getApplication<Application>().packageName)) {
@@ -408,9 +577,13 @@ class JarvisMainViewModel(application: Application) : AndroidViewModel(applicati
             }
 
             val sweep = reminderScheduler.sweepAndReschedule(persistenceRepo)
+            runCatching { timerScheduler.sweepAndRecoverTimers(persistenceRepo) }
             val taskRecovery = runCatching {
                 taskScheduler.sweepAndRescheduleAfterBootOrRestart(persistenceRepo)
             }.getOrNull()
+            runCatching {
+                persistenceRepo.deliverCompletedBackgroundTaskResultsToConversations(_uiState.value.activeConversationId)
+            }
 
             if (sweep.missedCount > 0) {
                 _uiState.update {
@@ -456,8 +629,23 @@ class JarvisMainViewModel(application: Application) : AndroidViewModel(applicati
             }
         }
         viewModelScope.launch {
+            persistenceRepo.timersFlow.collect { savedTimers ->
+                _uiState.update {
+                    it.copy(
+                        timers = savedTimers,
+                        timerTickerEpochMs = System.currentTimeMillis()
+                    )
+                }
+            }
+        }
+        viewModelScope.launch {
             persistenceRepo.scheduledTasksFlow.collect { savedTasks ->
                 val report = withContext(Dispatchers.IO) {
+                    if (savedTasks.any { it.status == AutonomousTaskStatus.COMPLETED }) {
+                        persistenceRepo.deliverCompletedBackgroundTaskResultsToConversations(
+                            preferredConversationId = _uiState.value.activeConversationId
+                        )
+                    }
                     persistenceRepo.buildExecutionReturnReport(savedTasks)
                 }
                 _uiState.update { state ->
@@ -509,7 +697,7 @@ class JarvisMainViewModel(application: Application) : AndroidViewModel(applicati
                 ChatMessage(
                     sender = MessageSender.SYSTEM,
                     content = if (hasEnabledKey) {
-                        "J.A.R.V.I.S. online (${IstTime.DISPLAY_LABEL}). Persistent database, encrypted credentials, and autonomous agents ready."
+                        "J.A.R.V.I.S. online (${IstTime.DISPLAY_LABEL}). Persistent memory, web research, vision, timers, and specialist agents ready."
                     } else {
                         "J.A.R.V.I.S. ready (${IstTime.DISPLAY_LABEL}). Configure an online AI provider key in Settings -> AI & Routing to begin."
                     }
@@ -522,6 +710,7 @@ class JarvisMainViewModel(application: Application) : AndroidViewModel(applicati
         val savedProviders = providerRepository.snapshot()
         val hasEnabledKey = savedProviders.any { it.enabled && it.keys.any { k -> k.enabled } }
         val initialConversation = createWelcomeConversation()
+        val searchSnap = searchSettings.currentSnapshot()
         return JarvisUiState(
             showOnboarding = !hasEnabledKey,
             conversations = listOf(initialConversation),
@@ -532,7 +721,22 @@ class JarvisMainViewModel(application: Application) : AndroidViewModel(applicati
             maxReelsPerSession = awarenessPolicy.maxReelsPerSession(),
             maxReelDurationMinutes = awarenessPolicy.maxReelDurationMinutes(),
             isOnline = networkMonitor.isOnline(),
-            activeTimeZoneLabel = IstTime.DISPLAY_LABEL
+            activeTimeZoneLabel = IstTime.DISPLAY_LABEL,
+            tavilyConfigured = searchSnap.tavilyConfigured,
+            braveConfigured = searchSnap.braveConfigured,
+            searchModeSummary = searchSnap.activeSummary()
+        )
+    }
+
+    private fun buildCapabilitySnapshot(): JarvisCapabilitySnapshot {
+        val state = _uiState.value
+        return JarvisSystemProfile.buildCapabilitySnapshot(
+            providers = providerRepository.snapshot(),
+            agents = agentRegistry.snapshot(),
+            permissions = state.permissions,
+            searchProvidersSummary = searchSettings.currentSnapshot().activeSummary(),
+            activeTimersCount = state.activeTimersCount,
+            activeRemindersCount = state.reminders.count { !it.completed && !it.cancelled }
         )
     }
 
@@ -543,6 +747,24 @@ class JarvisMainViewModel(application: Application) : AndroidViewModel(applicati
             declinedOptionalIds = declinedOptionalPermissions
         )
         _uiState.update { it.copy(permissions = snapshot) }
+    }
+
+    fun onAppForegrounded() {
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching {
+                taskScheduler.sweepAndRescheduleAfterBootOrRestart(persistenceRepo)
+            }
+            val delivered = runCatching {
+                persistenceRepo.deliverCompletedBackgroundTaskResultsToConversations(
+                    preferredConversationId = _uiState.value.activeConversationId
+                )
+            }.getOrDefault(0)
+            if (delivered > 0) {
+                _uiState.update {
+                    it.copy(statusNotice = "$delivered background task result(s) delivered to your conversation.")
+                }
+            }
+        }
     }
 
     fun setOverlayEnabled(enabled: Boolean) {
@@ -567,6 +789,19 @@ class JarvisMainViewModel(application: Application) : AndroidViewModel(applicati
 
     fun setContinuousAwarenessEnabled(enabled: Boolean) {
         awarenessPolicy.setAwarenessEnabled(enabled)
+        if (enabled) awarenessPolicy.resumeAwareness()
+        refreshPermissions()
+    }
+
+    fun pauseContinuousAwareness(durationMs: Long = 60L * 60L * 1000L) {
+        awarenessPolicy.pauseAwareness(durationMs)
+        _uiState.update { it.copy(statusNotice = "Phone awareness paused for ${durationMs / 60_000L} minute(s).") }
+        refreshPermissions()
+    }
+
+    fun resumeContinuousAwareness() {
+        awarenessPolicy.resumeAwareness()
+        _uiState.update { it.copy(statusNotice = "Phone awareness resumed.") }
         refreshPermissions()
     }
 
@@ -750,24 +985,114 @@ class JarvisMainViewModel(application: Application) : AndroidViewModel(applicati
         }
     }
 
-    fun updateComposerText(text: String) {
-        _uiState.update { it.copy(composerText = text) }
+    fun updateLiveCameraFrame(base64Jpeg: String?) {
+        latestLiveCameraFrame.set(base64Jpeg)
+    }
+
+    fun describeLiveCameraFrameNow() {
+        val frame = latestLiveCameraFrame.get()
+        if (frame.isNullOrBlank()) {
+            _uiState.update { it.copy(statusNotice = "Waiting for a readable camera frame. Point camera steadily and try again.") }
+            return
+        }
+        submitUserTurn(
+            rawInput = "Look at the current live camera view and describe what you see concisely.",
+            viaVoice = true,
+            explicitAttachments = emptyList(),
+            liveFrameOverride = frame
+        )
+    }
+
+    fun addImageAttachments(uris: List<Uri>) {
+        if (uris.isEmpty()) return
+        viewModelScope.launch {
+            val currentCount = _uiState.value.pendingAttachments.size
+            val slots = (MediaAttachmentProcessor.MAX_IMAGES_PER_TURN - currentCount).coerceAtLeast(0)
+            if (slots == 0) {
+                _uiState.update { it.copy(statusNotice = "Maximum ${MediaAttachmentProcessor.MAX_IMAGES_PER_TURN} attachments per turn reached.") }
+                return@launch
+            }
+            val added = mutableListOf<ChatAttachment>()
+            for (uri in uris.take(slots)) {
+                mediaProcessor.prepareImageUri(uri)
+                    .onSuccess { added.add(it.attachment) }
+                    .onFailure { err ->
+                        _uiState.update { it.copy(statusNotice = err.message ?: "Failed to attach image.") }
+                    }
+            }
+            if (added.isNotEmpty()) {
+                _uiState.update { state ->
+                    state.copy(pendingAttachments = (state.pendingAttachments + added).take(MediaAttachmentProcessor.MAX_IMAGES_PER_TURN))
+                }
+            }
+        }
+    }
+
+    fun addVideoAttachment(uri: Uri) {
+        viewModelScope.launch {
+            _uiState.update { it.copy(statusNotice = "Sampling key frames from selected video...") }
+            mediaProcessor.prepareVideoUri(uri)
+                .onSuccess { res ->
+                    _uiState.update { state ->
+                        state.copy(
+                            pendingAttachments = (state.pendingAttachments + res.attachment).take(MediaAttachmentProcessor.MAX_IMAGES_PER_TURN),
+                            statusNotice = res.note ?: "Video frames attached."
+                        )
+                    }
+                }
+                .onFailure { err ->
+                    _uiState.update { it.copy(statusNotice = err.message ?: "Unable to process video attachment.") }
+                }
+        }
+    }
+
+    fun createCameraCaptureFile(): File = mediaProcessor.createCameraOutputFile()
+
+    fun onCameraPhotoCaptured(file: File) {
+        addImageAttachments(listOf(Uri.fromFile(file)))
+    }
+
+    fun removePendingAttachment(attachmentId: String) {
+        _uiState.update { state ->
+            state.copy(pendingAttachments = state.pendingAttachments.filterNot { it.id == attachmentId })
+        }
+    }
+
+    fun updateComposerText(value: String) {
+        _uiState.update { it.copy(composerText = value) }
     }
 
     fun submitComposerMessage() {
-        val trimmed = _uiState.value.composerText.trim()
-        if (trimmed.isEmpty()) return
-        _uiState.update { it.copy(composerText = "") }
-        submitUserTurn(rawInput = trimmed, viaVoice = false)
+        val state = _uiState.value
+        val trimmed = state.composerText.trim()
+        val attachments = state.pendingAttachments
+        if (trimmed.isEmpty() && attachments.isEmpty()) return
+        val effectiveInput = trimmed.ifEmpty { "Please analyze the attached media." }
+        _uiState.update { it.copy(composerText = "", pendingAttachments = emptyList()) }
+        submitUserTurn(rawInput = effectiveInput, viaVoice = false, explicitAttachments = attachments)
     }
 
-    private fun submitUserTurn(rawInput: String, viaVoice: Boolean) {
+    private fun submitUserTurn(
+        rawInput: String,
+        viaVoice: Boolean,
+        explicitAttachments: List<ChatAttachment> = emptyList(),
+        liveFrameOverride: String? = null
+    ) {
         val trimmed = SecretRedactor.redact(rawInput.trim())
         if (trimmed.isEmpty()) return
 
         val stateSnapshot = _uiState.value
         val activeConv = stateSnapshot.activeConversation ?: return
-        val userMsg = ChatMessage(sender = MessageSender.USER, content = trimmed, viaVoice = viaVoice)
+        val liveModalActive = stateSnapshot.activeModal == ActiveModal.LIVE_VISION_VOICE
+        val activeLiveFrame = liveFrameOverride ?: if (liveModalActive) latestLiveCameraFrame.get() else null
+        val liveVisionMode = liveModalActive || !liveFrameOverride.isNullOrBlank()
+
+        val userMsg = ChatMessage(
+            sender = MessageSender.USER,
+            content = trimmed,
+            viaVoice = viaVoice,
+            attachments = explicitAttachments
+        )
 
         val updatedTitle = if (activeConv.messages.none { it.sender == MessageSender.USER }) {
             trimmed.take(36)
@@ -775,8 +1100,8 @@ class JarvisMainViewModel(application: Application) : AndroidViewModel(applicati
             activeConv.title
         }
 
-        // Direct natural-language reminder command handling (works via text & voice with ambiguity guard)
-        if (NaturalLanguageReminderParser.isLikelyReminderCommand(trimmed)) {
+        // Direct natural-language reminder command handling (skip if attachments are included)
+        if (explicitAttachments.isEmpty() && !liveVisionMode && NaturalLanguageReminderParser.isLikelyReminderCommand(trimmed)) {
             handleNaturalLanguageReminderTurn(
                 rawCommand = trimmed,
                 conversationId = activeConv.id,
@@ -788,7 +1113,7 @@ class JarvisMainViewModel(application: Application) : AndroidViewModel(applicati
         }
 
         // Autonomous multi-task / scheduled IST workflow planning
-        if (TaskPlanningEngine.isLikelyAutonomousTaskPlanCommand(trimmed)) {
+        if (explicitAttachments.isEmpty() && !liveVisionMode && TaskPlanningEngine.isLikelyAutonomousTaskPlanCommand(trimmed)) {
             handleAutonomousTaskPlanningTurn(
                 rawCommand = trimmed,
                 conversationId = activeConv.id,
@@ -800,14 +1125,20 @@ class JarvisMainViewModel(application: Application) : AndroidViewModel(applicati
         }
 
         // Explicit user memory command ("Remember that ...") guarded against secrets
-        if (trimmed.lowercase().startsWith("remember that ")) {
+        if (explicitAttachments.isEmpty() && trimmed.lowercase().startsWith("remember that ")) {
             val memoryFact = trimmed.substringAfter("that ").trim()
             viewModelScope.launch {
-                val res = kotlinx.coroutines.withContext(Dispatchers.IO) {
-                    persistenceRepo.saveOrUpdateMemory(existingId = null, category = "User Memory", content = memoryFact)
+                val res = withContext(Dispatchers.IO) {
+                    persistenceRepo.saveOrUpdateMemory(
+                        existingId = null,
+                        category = MemoryCategory.USER_MEMORY.label,
+                        content = memoryFact,
+                        canonicalCategory = MemoryCategory.USER_MEMORY,
+                        source = "command"
+                    )
                 }
                 val replyText = res.fold(
-                    onSuccess = { "Saved to persistent memory: \"${it.content}\"." },
+                    onSuccess = { "Saved to User Memory: \"${it.content}\"." },
                     onFailure = { err -> err.message ?: "Refused to save credential in memory." }
                 )
                 val assistantMsg = ChatMessage(
@@ -835,8 +1166,12 @@ class JarvisMainViewModel(application: Application) : AndroidViewModel(applicati
             return
         }
 
-        // Check if user command targets a specialist agent task to run asynchronously
-        val matchedAgent = agentRegistry.matchAgentForUserCommand(trimmed)
+        // Only route to async agent panel when user explicitly commands a background workflow & has no media attached
+        val matchedAgent = if (explicitAttachments.isEmpty() && !liveVisionMode) {
+            agentRegistry.matchAgentForUserCommand(trimmed)
+        } else {
+            null
+        }
         if (matchedAgent != null) {
             val dispatch = agentOrchestrator.dispatchTask(matchedAgent.id, trimmed)
             val replyText = dispatch.fold(
@@ -860,7 +1195,6 @@ class JarvisMainViewModel(application: Application) : AndroidViewModel(applicati
             return
         }
 
-        // Cancel any previous in-flight turn safely (e.g. if user sent a rapid follow-up or interrupted)
         activeTurnJob?.cancel()
 
         val assistantPlaceholderId = UUID.randomUUID().toString()
@@ -878,11 +1212,22 @@ class JarvisMainViewModel(application: Application) : AndroidViewModel(applicati
 
         activeTurnJob = viewModelScope.launch {
             try {
+                val frameBase64List = withContext(Dispatchers.IO) {
+                    val mediaFrames = if (explicitAttachments.isNotEmpty()) {
+                        mediaProcessor.loadBase64FramesFromAttachments(explicitAttachments)
+                    } else {
+                        emptyList()
+                    }
+                    if (!activeLiveFrame.isNullOrBlank()) mediaFrames + activeLiveFrame else mediaFrames
+                }
+
                 when (
                     val result = conversationEngine.generateReply(
                         history = historySnapshot,
                         memories = relevantMemories,
                         viaVoice = viaVoice,
+                        liveVisionMode = liveVisionMode,
+                        currentAttachmentBase64List = frameBase64List,
                         onPartialText = { partial ->
                             updateMessageContent(
                                 conversationId = activeConv.id,
@@ -892,18 +1237,36 @@ class JarvisMainViewModel(application: Application) : AndroidViewModel(applicati
                                 modelUsed = null,
                                 persist = false
                             )
+                        },
+                        onResearchProgress = { summary ->
+                            _uiState.update { it.copy(activeResearchSummary = summary) }
+                        },
+                        onImageGenStatus = { prompt ->
+                            _uiState.update { it.copy(activeImageGenPrompt = prompt) }
                         }
                     )
                 ) {
                     is ConversationEngine.TurnResult.Completed -> {
+                        _uiState.update {
+                            it.copy(
+                                activeResearchSummary = null,
+                                activeImageGenPrompt = null
+                            )
+                        }
                         updateMessageContent(
                             conversationId = activeConv.id,
                             messageId = assistantPlaceholderId,
                             newContent = result.text,
                             providerUsed = result.providerName,
                             modelUsed = result.modelId,
+                            generatedImages = result.generatedImages,
+                            researchActivity = result.researchActivity,
+                            citations = result.citations,
                             persist = true
                         )
+                        viewModelScope.launch(Dispatchers.IO) {
+                            persistenceRepo.captureAutoMemoryFromTurn(trimmed, result.text)
+                        }
                         if (result.fallbackNotes.isNotEmpty()) {
                             _uiState.update {
                                 it.copy(statusNotice = result.fallbackNotes.last())
@@ -913,6 +1276,12 @@ class JarvisMainViewModel(application: Application) : AndroidViewModel(applicati
                     }
 
                     is ConversationEngine.TurnResult.Failed -> {
+                        _uiState.update {
+                            it.copy(
+                                activeResearchSummary = null,
+                                activeImageGenPrompt = null
+                            )
+                        }
                         updateMessageContent(
                             conversationId = activeConv.id,
                             messageId = assistantPlaceholderId,
@@ -926,6 +1295,12 @@ class JarvisMainViewModel(application: Application) : AndroidViewModel(applicati
                     }
                 }
             } catch (_: CancellationException) {
+                _uiState.update {
+                    it.copy(
+                        activeResearchSummary = null,
+                        activeImageGenPrompt = null
+                    )
+                }
                 updateMessageContent(
                     conversationId = activeConv.id,
                     messageId = assistantPlaceholderId,
@@ -1023,16 +1398,27 @@ class JarvisMainViewModel(application: Application) : AndroidViewModel(applicati
             registry = agentRegistry
         )
         viewModelScope.launch {
+            val savedTasks = mutableListOf<ScheduledTask>()
             if (outcome.tasks.isNotEmpty()) {
                 withContext(Dispatchers.IO) {
-                    persistenceRepo.upsertScheduledPlan(outcome.tasks)
-                    outcome.tasks.forEach { task ->
-                        taskScheduler.scheduleTask(task)
+                    val now = System.currentTimeMillis()
+                    for (task in outcome.tasks) {
+                        val duplicate = persistenceRepo.findActiveDuplicateScheduledTask(task.goalPrompt)
+                        if (duplicate != null) {
+                            savedTasks += duplicate
+                        } else {
+                            persistenceRepo.upsertScheduledTask(task)
+                            taskScheduler.scheduleTask(task, now)
+                            if (task.scheduledStartMs <= now + 5_000L) {
+                                taskScheduler.enqueueUniqueSweepWorker(task.id)
+                            }
+                            savedTasks += task
+                        }
                     }
                 }
                 taskCoordinator.triggerImmediateSweep()
             }
-            val replyText = if (outcome.tasks.isNotEmpty()) {
+            val replyText = if (savedTasks.isNotEmpty()) {
                 outcome.summaryForUser
             } else if (outcome.blockedReasons.isNotEmpty()) {
                 outcome.blockedReasons.joinToString("\n")
@@ -1046,10 +1432,10 @@ class JarvisMainViewModel(application: Application) : AndroidViewModel(applicati
                 providerUsed = "Task Planner (IST)"
             )
             appendMessagesToConversation(conversationId, conversationTitle, listOf(userMsg, msg))
-            if (outcome.tasks.isNotEmpty()) {
+            if (savedTasks.isNotEmpty()) {
                 _uiState.update {
                     it.copy(
-                        statusNotice = "Scheduled ${outcome.tasks.size} autonomous task(s) in IST. Open Planner to review or edit."
+                        statusNotice = "Scheduled ${savedTasks.size} persistent task(s) in IST. Safe to switch apps or close UI."
                     )
                 }
             }
@@ -1074,15 +1460,26 @@ class JarvisMainViewModel(application: Application) : AndroidViewModel(applicati
             return
         }
         viewModelScope.launch(Dispatchers.IO) {
-            persistenceRepo.upsertScheduledPlan(outcome.tasks)
-            outcome.tasks.forEach { task -> taskScheduler.scheduleTask(task) }
+            val now = System.currentTimeMillis()
+            var addedOrKept = 0
+            for (task in outcome.tasks) {
+                val duplicate = persistenceRepo.findActiveDuplicateScheduledTask(task.goalPrompt)
+                if (duplicate == null) {
+                    persistenceRepo.upsertScheduledTask(task)
+                    taskScheduler.scheduleTask(task, now)
+                    if (task.scheduledStartMs <= now + 5_000L) {
+                        taskScheduler.enqueueUniqueSweepWorker(task.id)
+                    }
+                }
+                addedOrKept++
+            }
             taskCoordinator.triggerImmediateSweep()
             _uiState.update {
                 it.copy(
                     statusNotice = if (outcome.missingInfoNotes.isNotEmpty()) {
-                        "Scheduled ${outcome.tasks.size} task(s) (IST). Review ${outcome.missingInfoNotes.size} note(s)."
+                        "Scheduled $addedOrKept task(s) (IST). Review ${outcome.missingInfoNotes.size} note(s)."
                     } else {
-                        "Scheduled ${outcome.tasks.size} autonomous task(s) in ${IstTime.DISPLAY_LABEL}."
+                        "Scheduled $addedOrKept persistent task(s) in ${IstTime.DISPLAY_LABEL}."
                     }
                 )
             }
@@ -1371,6 +1768,9 @@ class JarvisMainViewModel(application: Application) : AndroidViewModel(applicati
         providerUsed: String?,
         modelUsed: String?,
         forceSender: MessageSender? = null,
+        generatedImages: List<GeneratedImageArtifact> = emptyList(),
+        researchActivity: ResearchActivitySummary? = null,
+        citations: List<SourceCitation> = emptyList(),
         persist: Boolean
     ) {
         var resolvedSender = forceSender ?: MessageSender.ASSISTANT
@@ -1390,7 +1790,10 @@ class JarvisMainViewModel(application: Application) : AndroidViewModel(applicati
                                     sender = resolvedSender,
                                     content = newContent,
                                     providerUsed = resolvedProvider,
-                                    modelUsed = resolvedModel
+                                    modelUsed = resolvedModel,
+                                    generatedImages = if (generatedImages.isNotEmpty()) generatedImages else msg.generatedImages,
+                                    researchActivity = researchActivity ?: msg.researchActivity,
+                                    citations = if (citations.isNotEmpty()) citations else msg.citations
                                 )
                             } else {
                                 msg
@@ -1412,7 +1815,10 @@ class JarvisMainViewModel(application: Application) : AndroidViewModel(applicati
                     sender = resolvedSender,
                     content = newContent,
                     providerUsed = resolvedProvider,
-                    modelUsed = resolvedModel
+                    modelUsed = resolvedModel,
+                    generatedImages = generatedImages,
+                    researchActivity = researchActivity,
+                    citations = citations
                 )
             }
         }
@@ -1496,7 +1902,8 @@ class JarvisMainViewModel(application: Application) : AndroidViewModel(applicati
         priority: Int,
         apiKeyInput: String?,
         apiKeyLabel: String = "Primary Key",
-        omniRouteFallback: Boolean = true
+        omniRouteFallback: Boolean = true,
+        imageGenerationModel: String = ""
     ) {
         providerRepository.saveProvider(
             existingId = existingId,
@@ -1507,6 +1914,7 @@ class JarvisMainViewModel(application: Application) : AndroidViewModel(applicati
             voiceModel = voiceModel,
             visionModel = visionModel,
             reasoningModel = reasoningModel,
+            imageGenerationModel = imageGenerationModel,
             capabilities = capabilities,
             priority = priority,
             apiKeyInput = apiKeyInput,
@@ -1514,6 +1922,38 @@ class JarvisMainViewModel(application: Application) : AndroidViewModel(applicati
             omniRouteFallback = omniRouteFallback
         )
         _uiState.update { it.copy(showOnboarding = false) }
+    }
+
+    // ---- Search API Keys (Tavily & Brave encrypted vault storage)
+
+    fun saveTavilySearchKey(rawKey: String) {
+        if (searchSettings.saveTavilyKey(rawKey)) {
+            _uiState.update { it.copy(statusNotice = "Saved encrypted Tavily Search API key.") }
+        }
+    }
+
+    fun clearTavilySearchKey() {
+        searchSettings.clearTavilyKey()
+        _uiState.update { it.copy(statusNotice = "Removed Tavily Search API key.") }
+    }
+
+    fun toggleTavilySearchEnabled(enabled: Boolean) {
+        searchSettings.setTavilyEnabled(enabled)
+    }
+
+    fun saveBraveSearchKey(rawKey: String) {
+        if (searchSettings.saveBraveKey(rawKey)) {
+            _uiState.update { it.copy(statusNotice = "Saved encrypted Brave Search API key.") }
+        }
+    }
+
+    fun clearBraveSearchKey() {
+        searchSettings.clearBraveKey()
+        _uiState.update { it.copy(statusNotice = "Removed Brave Search API key.") }
+    }
+
+    fun toggleBraveSearchEnabled(enabled: Boolean) {
+        searchSettings.setBraveEnabled(enabled)
     }
 
     fun addKeyToProvider(providerId: String, label: String, rawKey: String) {
@@ -1644,18 +2084,109 @@ class JarvisMainViewModel(application: Application) : AndroidViewModel(applicati
         appendMessagesToConversation(conv.id, conv.title, listOf(msg))
     }
 
-    // ---- Memory, Notes & Reminders CRUD (Room-Backed)
+    // ---- Memory, Timers, Images, Notes & Reminders CRUD (Room-Backed)
 
-    fun saveMemory(existingId: String?, category: String, content: String) {
+    fun setMemoryCategoryFilter(category: MemoryCategory?) {
+        _uiState.update { it.copy(memoryCategoryFilter = category) }
+    }
+
+    fun saveMemory(existingId: String?, category: String, content: String, pinned: Boolean = false) {
         viewModelScope.launch {
-            val res = kotlinx.coroutines.withContext(Dispatchers.IO) {
-                persistenceRepo.saveOrUpdateMemory(existingId = existingId, category = category, content = content)
+            val canonical = MemoryCategory.fromLabel(category)
+            val res = withContext(Dispatchers.IO) {
+                persistenceRepo.saveOrUpdateMemory(
+                    existingId = existingId,
+                    category = canonical.label,
+                    content = content,
+                    canonicalCategory = canonical,
+                    source = "manual",
+                    pinned = pinned
+                )
             }
             res.onFailure { err ->
                 _uiState.update {
                     it.copy(statusNotice = err.message ?: "Refused to store sensitive credential in memory.")
                 }
             }
+        }
+    }
+
+    fun startTimerFromUi(label: String, durationSeconds: Long) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val notice = createAndScheduleTimerSync(label, durationSeconds)
+            _uiState.update { it.copy(statusNotice = notice) }
+        }
+    }
+
+    fun cancelTimer(timerId: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val existing = persistenceRepo.findTimerById(timerId) ?: return@launch
+            timerScheduler.cancelTimerAlarm(timerId)
+            persistenceRepo.upsertTimer(
+                existing.copy(cancelled = true, statusNote = "Cancelled by user")
+            )
+        }
+    }
+
+    fun deleteTimer(timerId: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            timerScheduler.cancelTimerAlarm(timerId)
+            persistenceRepo.deleteTimer(timerId)
+        }
+    }
+
+    fun retryImageGeneration(prompt: String) {
+        val conv = _uiState.value.activeConversation ?: return
+        activeTurnJob?.cancel()
+        activeTurnJob = viewModelScope.launch {
+            _uiState.update { it.copy(activeImageGenPrompt = prompt) }
+            try {
+                when (val outcome = imageGenClient.generateImage(prompt)) {
+                    is ImageGenerationClient.GenerationOutcome.Success -> {
+                        val art = outcome.artifact
+                        val msg = ChatMessage(
+                            sender = MessageSender.ASSISTANT,
+                            content = "Generated image for \"$prompt\".",
+                            providerUsed = art.providerName,
+                            modelUsed = art.modelId,
+                            generatedImages = listOf(art)
+                        )
+                        appendMessagesToConversation(conv.id, conv.title, listOf(msg))
+                    }
+                    is ImageGenerationClient.GenerationOutcome.Failure -> {
+                        _uiState.update { it.copy(statusNotice = outcome.userMessage) }
+                    }
+                }
+            } finally {
+                _uiState.update { it.copy(activeImageGenPrompt = null) }
+            }
+        }
+    }
+
+    private fun createAndScheduleTimerSync(label: String, durationSeconds: Long): String {
+        val cleanSec = durationSeconds.coerceIn(1L, 86_400L * 7L)
+        val now = System.currentTimeMillis()
+        val entry = TimerEntry(
+            label = label.trim().ifBlank { "JARVIS Timer" },
+            durationMs = cleanSec * 1000L,
+            targetEpochMs = now + (cleanSec * 1000L),
+            createdAtMs = now
+        )
+        val outcome = timerScheduler.scheduleTimer(entry, now)
+        runBlocking(Dispatchers.IO) {
+            persistenceRepo.upsertTimer(outcome.timer)
+        }
+        return "Started timer '${outcome.timer.label}' for ${formatDurationShort(cleanSec)}. ${outcome.userNotice}"
+    }
+
+    private fun formatDurationShort(totalSeconds: Long): String {
+        val hrs = totalSeconds / 3600L
+        val mins = (totalSeconds % 3600L) / 60L
+        val secs = totalSeconds % 60L
+        return when {
+            hrs > 0 -> "${hrs}h ${mins}m ${secs}s"
+            mins > 0 -> "${mins}m ${secs}s"
+            else -> "${secs}s"
         }
     }
 

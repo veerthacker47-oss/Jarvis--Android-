@@ -18,6 +18,33 @@ class ContinuousAwarenessPolicy(
 
     fun setAwarenessEnabled(enabled: Boolean) {
         prefs.edit().putBoolean(KEY_AWARENESS_ENABLED, enabled).apply()
+        if (enabled) {
+            resumeAwareness()
+        }
+    }
+
+    fun pausedUntilMs(): Long = prefs.getLong(KEY_PAUSED_UNTIL_MS, 0L)
+
+    fun isAwarenessPausedNow(nowMs: Long = System.currentTimeMillis()): Boolean {
+        val until = pausedUntilMs()
+        if (until <= 0L) return false
+        if (nowMs >= until) {
+            prefs.edit().putLong(KEY_PAUSED_UNTIL_MS, 0L).apply()
+            return false
+        }
+        return true
+    }
+
+    fun isAwarenessActiveNow(nowMs: Long = System.currentTimeMillis()): Boolean =
+        isAwarenessEnabled() && !isAwarenessPausedNow(nowMs)
+
+    fun pauseAwareness(durationMs: Long, nowMs: Long = System.currentTimeMillis()) {
+        val safeDuration = durationMs.coerceAtLeast(60_000L)
+        prefs.edit().putLong(KEY_PAUSED_UNTIL_MS, nowMs + safeDuration).apply()
+    }
+
+    fun resumeAwareness() {
+        prefs.edit().putLong(KEY_PAUSED_UNTIL_MS, 0L).apply()
     }
 
     fun authorizedPackages(): Set<String> =
@@ -31,8 +58,12 @@ class ContinuousAwarenessPolicy(
         prefs.edit().putStringSet(KEY_AUTHORIZED_PACKAGES, next).apply()
     }
 
-    fun isPackageAuthorized(packageName: String, ownPackageName: String): Boolean {
-        if (!isAwarenessEnabled()) return false
+    fun isPackageAuthorized(
+        packageName: String,
+        ownPackageName: String,
+        nowMs: Long = System.currentTimeMillis()
+    ): Boolean {
+        if (!isAwarenessActiveNow(nowMs)) return false
         if (packageName.isBlank() || packageName == ownPackageName) return false
         return packageName in authorizedPackages()
     }
@@ -51,6 +82,7 @@ class ContinuousAwarenessPolicy(
     companion object {
         private const val PREFS_NAME = "jarvis_continuous_awareness_policy"
         private const val KEY_AWARENESS_ENABLED = "continuous_awareness_enabled"
+        private const val KEY_PAUSED_UNTIL_MS = "continuous_awareness_paused_until_ms"
         private const val KEY_AUTHORIZED_PACKAGES = "authorized_awareness_packages"
         private const val KEY_MAX_REELS = "max_reels_per_session"
         private const val KEY_MAX_REEL_MINUTES = "max_reel_duration_minutes"
@@ -59,6 +91,9 @@ class ContinuousAwarenessPolicy(
         const val DEFAULT_MAX_REEL_MINUTES = 4
 
         val KNOWN_AWARENESS_PACKAGES: List<Pair<String, String>> = listOf(
+            "com.sec.android.app.launcher" to "Samsung One UI Home",
+            "com.google.android.apps.nexuslauncher" to "Pixel Launcher",
+            "com.android.launcher3" to "System Launcher",
             "com.android.chrome" to "Google Chrome",
             "com.sec.android.app.sbrowser" to "Samsung Internet",
             "org.mozilla.firefox" to "Firefox",
@@ -70,6 +105,9 @@ class ContinuousAwarenessPolicy(
         )
 
         val DEFAULT_AUTHORIZED_PACKAGES: Set<String> = setOf(
+            "com.sec.android.app.launcher",
+            "com.google.android.apps.nexuslauncher",
+            "com.android.launcher3",
             "com.android.chrome",
             "com.sec.android.app.sbrowser",
             "org.mozilla.firefox",

@@ -42,6 +42,26 @@ Each item below is tagged honestly by where it can be verified:
 - [ ] `[CI / JVM]` Room CRUD, search, v1->v2 migration, secret rejection (`OTP`/`API key`/`password`), and memory vs chat isolation verified (`JarvisDatabaseAndMemoryTest`).
 - [ ] `[Physical Galaxy A17 Only]` Create 2 chat sessions, save a note & memory, try saving `"my otp is 123456"` (must be refused), force-close app from Recents, reopen -> verify all data persists.
 
-## 9. Natural-Language Reminders, Reboot & Force-Stop Handling
-- [ ] `[CI / JVM]` Relative/absolute/recurring English parsing, timezone handling, `AlarmManager` exact/inexact fallback, `BootReceiver`, and `WorkManager` maintenance verified (`NaturalLanguageReminderParserTest`, `ReminderSchedulerAndReceiversTest`).
-- [ ] `[Physical Galaxy A17 Only]` Schedule `"Remind me in 2 minutes"` and `"Remind me tomorrow at 7 AM"` -> confirm notification & **Complete** quick action -> test reboot recovery (schedule future reminder, reboot Galaxy A17, verify reminder remains active and fires or marks `Missed` honestly if overdue).
+## 9. Natural-Language Reminders, Timers, Reboot & Force-Stop Handling
+- [ ] `[CI / JVM]` Relative/absolute/recurring English parsing, timezone handling, `AlarmManager` exact/inexact fallback, `BootReceiver`, `TimerScheduler`, `TimerReceiver`, and `WorkManager` maintenance verified (`NaturalLanguageReminderParserTest`, `ReminderSchedulerAndReceiversTest`, `UpgradeCapabilitiesAndFallbacksTest`).
+- [ ] `[Physical Galaxy A17 Only]` Schedule `"Remind me in 2 minutes"` and `"Start a 3 minute timer"` -> confirm countdown chip on Home Screen, live tick, notification alert, and **Stop / Complete** quick actions -> reboot Galaxy A17 and verify reminders & timers recover cleanly.
+
+## 10. 5-Category Persistent Memory & Auto-Capture
+- [ ] `[CI / JVM]` Room v5 (`MIGRATION_4_5`), 5-category priority weighting, near-duplicate merging, secret filtering, and citations persistence verified (`JarvisDatabaseAndMemoryTest`).
+- [ ] `[Physical Galaxy A17 Only]` Filter memories by category (`System Knowledge`, `User Memory`, `Project Memory`, `Task Memory`, `Conversation Memory`), test pinned/manual edits, and verify `"I prefer ..."` preferences capture automatically across restarts.
+
+## 11. Native Web Search, Deep Research & OpenRouter Fallback
+- [ ] `[CI / JVM]` `CAPABILITY_MISMATCH` tool-less fallback, published-date extraction, live `ResearchActivitySummary`, and `SourceCitation` creation verified (`UpgradeCapabilitiesAndFallbacksTest`).
+- [ ] `[Physical Galaxy A17 Only]` Configure optional Tavily/Brave keys or rely on DuckDuckGo/Jsoup fallback -> ask a live current-events question -> confirm collapsible **Research Activity** card, markdown headings/bordered tables, and clickable source citation chips.
+
+## 12. Multimodal Images/Videos, Live Camera + Voice & Image Generation
+- [ ] `[CI / JVM]` Vision capability gate, OpenRouter (`modalities=["image","text"]`) & Gemini inline image artifact saving verified (`UpgradeCapabilitiesAndFallbacksTest`).
+- [ ] `[Physical Galaxy A17 Only]` Pick multiple images or a short video via Composer `+`, capture a camera photo, open **Live Vision + Voice** (`Videocam` icon) and ask `"What am I holding?"` with barge-in, and generate an image verifying the obsidian arc/wave card and PNG Share/Retry controls.
+
+## 13. Samsung One UI Home Screen Awareness & Pause Controls
+- [ ] `[CI / JVM]` One UI Home (`com.sec.android.app.launcher`) allowlist, `Pause 1h`/`Resume`, `needsReauth`, and preventing `"What's on my WhatsApp screen?"` from launching WhatsApp verified (`PermissionsAndScreenUnderstandingTest`, `AgentRegistryAndSandboxTest`).
+- [ ] `[Physical Galaxy A17 Only]` Ask `"What is on my WhatsApp screen?"` while Accessibility is enabled -> verify JARVIS analyzes the screen instead of launching WhatsApp, and test **Pause 1h** / **Resume** controls in Permissions.
+
+## 14. Persistent Background Autonomous Execution & Recovery
+- [ ] `[CI / JVM]` Subtask checkpoint resumption without repeating completed steps, idempotent `"bg-task-result-<taskId>"` conversation delivery, WorkManager `NetworkType.CONNECTED` & periodic recovery queues, duplicate task prevention, and disabled-agent blocking verified (`AutonomousExecutionAndRecoveryTest`).
+- [ ] `[Physical Galaxy A17 Only]` Start a Deep Research task `"in background"` -> switch to another app or swipe J.A.R.V.I.S. from Recents -> observe Android background progress & completion notifications -> toggle Airplane Mode mid-run and turn internet back on -> reopen J.A.R.V.I.S. and verify completed cited results appear once in your active conversation.

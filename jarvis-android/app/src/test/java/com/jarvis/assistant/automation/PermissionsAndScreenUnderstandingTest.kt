@@ -40,6 +40,11 @@ class PermissionsAndScreenUnderstandingTest {
             declinedOptionalIds = PermissionCatalog.clearDeclined(declined, PermissionItemId.ACCESSIBILITY)
         )
         assertEquals(PermissionItemState.NOT_GRANTED, PermissionCatalog.evaluateState(PermissionItemId.ACCESSIBILITY, cleared))
+
+        // Camera permission is tracked cleanly and optional
+        val withCamera = cleared.copy(cameraGranted = true)
+        assertEquals(PermissionItemState.GRANTED, PermissionCatalog.evaluateState(PermissionItemId.CAMERA, withCamera))
+        assertEquals(PermissionItemState.NOT_GRANTED, PermissionCatalog.evaluateState(PermissionItemId.CAMERA, initial))
     }
 
     @Test
@@ -190,6 +195,38 @@ class PermissionsAndScreenUnderstandingTest {
         assertFalse(overlay.state.value.statusText.contains("sk-proj-1234567890abcdef"))
         overlay.hideAndDisable()
         assertFalse(overlay.state.value.featureEnabled)
+    }
+
+    @Test
+    fun continuousAwarenessPolicyIncludesOneUiHomePauseResumeAndTracksMediaProjectionReauth() {
+        val prefs = InMemorySharedPreferences()
+        val policy = ContinuousAwarenessPolicy(prefs)
+        policy.setAwarenessEnabled(true)
+
+        assertTrue("com.sec.android.app.launcher" in policy.authorizedPackages())
+        assertTrue(policy.isPackageAuthorized("com.sec.android.app.launcher", "com.jarvis.assistant"))
+        assertTrue(policy.isAwarenessActiveNow(nowMs = 1_000L))
+
+        policy.pauseAwareness(durationMs = 3_600_000L, nowMs = 1_000L)
+        assertTrue(policy.isAwarenessPausedNow(nowMs = 2_000L))
+        assertFalse(policy.isAwarenessActiveNow(nowMs = 2_000L))
+        assertFalse(policy.isPackageAuthorized("com.android.chrome", "com.jarvis.assistant", nowMs = 2_000L))
+
+        policy.resumeAwareness()
+        assertFalse(policy.isAwarenessPausedNow(nowMs = 3_000L))
+        assertTrue(policy.isAwarenessActiveNow(nowMs = 3_000L))
+
+        ScreenCaptureConsentManager.clearConsent()
+        assertFalse(ScreenCaptureConsentManager.needsReauth.value)
+        ScreenCaptureConsentManager.onConsentResult(android.app.Activity.RESULT_OK, android.content.Intent("test"))
+        assertTrue(ScreenCaptureConsentManager.consentGranted.value)
+        assertFalse(ScreenCaptureConsentManager.needsReauth.value)
+
+        val consumed = ScreenCaptureConsentManager.consumeToken()
+        assertTrue(consumed != null)
+        assertFalse(ScreenCaptureConsentManager.consentGranted.value)
+        assertTrue(ScreenCaptureConsentManager.needsReauth.value)
+        ScreenCaptureConsentManager.clearConsent()
     }
 
     private class InMemorySharedPreferences : SharedPreferences {

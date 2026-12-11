@@ -317,6 +317,7 @@ class AgentOrchestrator(
                                         AiChatMessage(
                                             role = AiRole.TOOL,
                                             toolCallId = tc.id,
+                                            toolName = tc.name,
                                             content = "Stopped repeated identical tool call (${tc.name}). Summarize progress honestly and finish."
                                         )
                                     )
@@ -352,6 +353,7 @@ class AgentOrchestrator(
                                     AiChatMessage(
                                         role = AiRole.TOOL,
                                         toolCallId = tc.id,
+                                        toolName = tc.name,
                                         content = toolResult.output
                                     )
                                 )
