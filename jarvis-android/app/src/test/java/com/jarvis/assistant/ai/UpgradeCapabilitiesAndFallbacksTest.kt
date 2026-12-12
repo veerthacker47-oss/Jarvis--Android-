@@ -345,4 +345,24 @@ class UpgradeCapabilitiesAndFallbacksTest {
         assertTrue(persistenceRepo.findTimerById("timer-overdue")!!.completed)
         assertEquals(1, shadowNotif.allNotifications.size)
     }
+
+    @Test
+    fun aiToolSpecSecondaryConstructorParsesValidAndMalformedSchemasSafely() {
+        val valid = com.jarvis.assistant.ai.model.AiToolSpec(
+            name = "web_search",
+            description = "Search web",
+            parametersJsonSchema = """{"type":"object","properties":{"query":{"type":"string"}}}"""
+        )
+        assertEquals("web_search", valid.name)
+        assertEquals("Search web", valid.description)
+        assertTrue(valid.parametersSchema.containsKey("properties"))
+
+        val malformed = com.jarvis.assistant.ai.model.AiToolSpec(
+            name = "broken_tool",
+            description = "Malformed schema fallback",
+            parametersJsonSchema = "{not-valid-json"
+        )
+        assertEquals("broken_tool", malformed.name)
+        assertTrue(malformed.parametersSchema.isEmpty())
+    }
 }

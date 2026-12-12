@@ -222,6 +222,7 @@ enum class AgentRunStatus(val label: String, val isTerminal: Boolean) {
     PLANNING("Planning", false),
     RUNNING("Working", false),
     PAUSED("Paused", false),
+    INTERRUPTED("Interrupted", false),
     WAITING_APPROVAL("Awaiting Approval", false),
     COMPLETED("Completed", true),
     FAILED("Failed", true),

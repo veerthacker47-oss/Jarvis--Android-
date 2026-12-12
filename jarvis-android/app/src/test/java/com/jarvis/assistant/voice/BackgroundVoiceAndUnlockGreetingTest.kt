@@ -308,12 +308,18 @@ class BackgroundVoiceAndUnlockGreetingTest {
 
         val recoveredApproval = persistenceRepo.loadAgentCheckpoint("cp-approval")!!
         assertEquals(AgentRunStatus.INTERRUPTED, recoveredApproval.status)
+        assertFalse("INTERRUPTED checkpoint must remain non-terminal so it can resume", recoveredApproval.status.isTerminal)
         assertNotNull("Pending approval JSON must remain intact across reboot!", recoveredApproval.pendingApprovalJson)
         assertTrue(recoveredApproval.pendingApprovalJson!!.contains("SEND_MESSAGE"))
         assertEquals(3, recoveredApproval.sequenceCounter)
 
         val recoveredPlain = persistenceRepo.loadAgentCheckpoint("cp-plain")!!
         assertEquals(AgentRunStatus.INTERRUPTED, recoveredPlain.status)
+        assertFalse(recoveredPlain.status.isTerminal)
+
+        val resumableIds = persistenceRepo.loadResumableAgentCheckpoints().map { it.taskId }.toSet()
+        assertTrue(resumableIds.contains("cp-approval"))
+        assertTrue(resumableIds.contains("cp-plain"))
 
         // Verify Android 16 boot FGS block handling posts actionable recovery notice
         val shadowApp = Shadows.shadowOf(app)

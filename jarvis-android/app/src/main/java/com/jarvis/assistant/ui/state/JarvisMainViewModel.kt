@@ -5,6 +5,7 @@ import android.content.Intent
 import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.jarvis.assistant.agents.AgentRegistry
 import com.jarvis.assistant.agents.ApprovalDecision
 import com.jarvis.assistant.ai.ImageGenerationClient
 import com.jarvis.assistant.ai.JarvisCapabilitySnapshot

@@ -132,7 +132,7 @@ private fun AgentRunCard(
     val statusColor = when (run.status) {
         AgentRunStatus.QUEUED -> JarvisColors.AccentIce
         AgentRunStatus.RUNNING, AgentRunStatus.PLANNING -> JarvisColors.AccentSilver
-        AgentRunStatus.WAITING_APPROVAL, AgentRunStatus.PAUSED -> JarvisColors.StatusWarning
+        AgentRunStatus.WAITING_APPROVAL, AgentRunStatus.PAUSED, AgentRunStatus.INTERRUPTED -> JarvisColors.StatusWarning
         AgentRunStatus.COMPLETED -> JarvisColors.StatusPositive
         AgentRunStatus.FAILED, AgentRunStatus.CANCELLED -> JarvisColors.StatusDanger
     }
@@ -181,12 +181,12 @@ private fun AgentRunCard(
             if (!run.status.isTerminal) {
                 IconButton(onClick = onPauseOrResume, modifier = Modifier.size(32.dp)) {
                     Icon(
-                        imageVector = if (run.status == AgentRunStatus.PAUSED) {
+                        imageVector = if (run.status == AgentRunStatus.PAUSED || run.status == AgentRunStatus.INTERRUPTED) {
                             Icons.Outlined.PlayArrow
                         } else {
                             Icons.Outlined.Pause
                         },
-                        contentDescription = if (run.status == AgentRunStatus.PAUSED) "Resume" else "Pause",
+                        contentDescription = if (run.status == AgentRunStatus.PAUSED || run.status == AgentRunStatus.INTERRUPTED) "Resume" else "Pause",
                         tint = JarvisColors.TextPrimary,
                         modifier = Modifier.size(18.dp)
                     )

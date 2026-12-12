@@ -29,10 +29,15 @@ data class AiToolSpec(
     ) : this(
         name = name,
         description = description,
-        parametersSchema = runCatching {
-            Json.parseToJsonElement(parametersJsonSchema).jsonObject
-        }.getOrElse { buildJsonObject {} }
+        parametersSchema = parseParametersSchema(parametersJsonSchema)
     )
+
+    companion object {
+        fun parseParametersSchema(rawJson: String): JsonObject =
+            kotlin.runCatching {
+                Json.parseToJsonElement(rawJson).jsonObject
+            }.getOrElse { buildJsonObject {} }
+    }
 }
 
 data class AiToolCall(
