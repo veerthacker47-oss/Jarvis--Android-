@@ -56,6 +56,11 @@ import com.jarvis.assistant.domain.model.TaskCategory
 import com.jarvis.assistant.domain.model.TaskResourceLockGroup
 import com.jarvis.assistant.domain.model.TimerEntry
 import com.jarvis.assistant.domain.model.VerificationStatus
+import com.jarvis.assistant.domain.model.VoiceAudioQuality
+import com.jarvis.assistant.domain.model.VoiceCapability
+import com.jarvis.assistant.domain.model.VoiceProviderConfig
+import com.jarvis.assistant.domain.model.VoiceProviderFeatureSupport
+import com.jarvis.assistant.domain.model.VoiceProviderKind
 import com.jarvis.assistant.domain.model.WhatsAppWatchRule
 import com.jarvis.assistant.knowledge.AutomaticKnowledgeCaptureEngine
 import com.jarvis.assistant.media.MediaAttachmentProcessor
@@ -74,6 +79,8 @@ import com.jarvis.assistant.security.EncryptedKeyVault
 import com.jarvis.assistant.security.SecretRedactor
 import com.jarvis.assistant.time.IstTime
 import com.jarvis.assistant.voice.VoiceSessionCoordinator
+import com.jarvis.assistant.voice.provider.VoiceProviderManager
+import com.jarvis.assistant.voice.provider.VoiceProviderRepository
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -98,6 +105,8 @@ class JarvisMainViewModel(application: Application) : AndroidViewModel(applicati
     private val providerRepository = ProviderRepository(application, keyVault)
     private val providerRouter = ProviderRouter(providerRepository)
     private val searchSettings = SearchSettingsRepository(application, keyVault)
+    private val voiceProviderRepository = VoiceProviderRepository(application, keyVault)
+    private val voiceProviderManager = VoiceProviderManager.buildDefault(application, voiceProviderRepository)
 
     private val persistenceRepo = AssistantPersistenceRepository(application)
     private val reminderScheduler = ReminderScheduler(application)
@@ -425,12 +434,44 @@ class JarvisMainViewModel(application: Application) : AndroidViewModel(applicati
             activeTurnJob = null
         },
         onServiceStoppedExternally = {
+            val next = voiceProviderRepository.updateVoiceSettings { it.copy(handsFreeEnabled = false) }
             _uiState.update { state ->
-                state.copy(
-                    voiceSettings = state.voiceSettings.copy(handsFreeEnabled = false)
-                )
+                state.copy(voiceSettings = next)
             }
-        }
+        },
+        voiceProviderManager = voiceProviderManager,
+        onRealtimeUserTranscript = { spoken ->
+            val conv = _uiState.value.activeConversation ?: return@VoiceSessionCoordinator
+            val clean = SecretRedactor.redact(spoken.trim())
+            if (clean.isNotEmpty()) {
+                val msg = ChatMessage(sender = MessageSender.USER, content = clean, viaVoice = true)
+                appendMessagesToConversation(conv.id, conv.title, listOf(msg))
+            }
+        },
+        onRealtimeAssistantReply = { reply, providerName ->
+            val conv = _uiState.value.activeConversation ?: return@VoiceSessionCoordinator
+            val clean = SecretRedactor.redact(reply.trim())
+            if (clean.isNotEmpty()) {
+                val msg = ChatMessage(
+                    sender = MessageSender.ASSISTANT,
+                    content = clean,
+                    viaVoice = true,
+                    providerUsed = providerName
+                )
+                appendMessagesToConversation(conv.id, conv.title, listOf(msg))
+            }
+        },
+        systemInstructionsProvider = {
+            val snap = buildCapabilitySnapshot()
+            val memories = persistenceRepo.retrieveRelevantMemories("voice", _uiState.value.memories)
+            JarvisSystemProfile.buildDynamicSystemPrompt(
+                snapshot = snap,
+                memories = memories,
+                viaVoice = true,
+                liveVisionMode = _uiState.value.activeModal == ActiveModal.LIVE_VISION_VOICE
+            )
+        },
+        isNetworkOnline = { networkMonitor.isOnline() }
     )
 
     private val _uiState = MutableStateFlow(initialState())
@@ -508,6 +549,27 @@ class JarvisMainViewModel(application: Application) : AndroidViewModel(applicati
         viewModelScope.launch {
             voiceCoordinator.partialTranscript.collect { partial ->
                 _uiState.update { it.copy(liveVoicePartial = partial) }
+            }
+        }
+        viewModelScope.launch {
+            voiceProviderRepository.providers.collect { savedVoiceProviders ->
+                _uiState.update { it.copy(voiceProviders = savedVoiceProviders) }
+            }
+        }
+        viewModelScope.launch {
+            voiceProviderRepository.voiceSettings.collect { savedVoiceSettings ->
+                _uiState.update { it.copy(voiceSettings = savedVoiceSettings) }
+                voiceCoordinator.updateSettings(savedVoiceSettings)
+            }
+        }
+        viewModelScope.launch {
+            voiceCoordinator.realtimeSessionActive.collect { active ->
+                _uiState.update { it.copy(realtimeVoiceActive = active) }
+            }
+        }
+        viewModelScope.launch {
+            voiceCoordinator.realtimeSessionSupportsVision.collect { supportsVision ->
+                _uiState.update { it.copy(realtimeVoiceSupportsVision = supportsVision) }
             }
         }
         viewModelScope.launch {
@@ -717,6 +779,8 @@ class JarvisMainViewModel(application: Application) : AndroidViewModel(applicati
             activeConversationId = initialConversation.id,
             providers = savedProviders,
             agents = agentRegistry.snapshot(),
+            voiceSettings = voiceProviderRepository.snapshotSettings(),
+            voiceProviders = voiceProviderRepository.snapshotProviders(),
             permissions = PermissionStatusChecker.inspect(getApplication()),
             maxReelsPerSession = awarenessPolicy.maxReelsPerSession(),
             maxReelDurationMinutes = awarenessPolicy.maxReelDurationMinutes(),
@@ -736,7 +800,8 @@ class JarvisMainViewModel(application: Application) : AndroidViewModel(applicati
             permissions = state.permissions,
             searchProvidersSummary = searchSettings.currentSnapshot().activeSummary(),
             activeTimersCount = state.activeTimersCount,
-            activeRemindersCount = state.reminders.count { !it.completed && !it.cancelled }
+            activeRemindersCount = state.reminders.count { !it.completed && !it.cancelled },
+            voicePipelineSummary = state.voicePipelineLabel
         )
     }
 
@@ -987,6 +1052,9 @@ class JarvisMainViewModel(application: Application) : AndroidViewModel(applicati
 
     fun updateLiveCameraFrame(base64Jpeg: String?) {
         latestLiveCameraFrame.set(base64Jpeg)
+        if (!base64Jpeg.isNullOrBlank()) {
+            voiceCoordinator.pushRealtimeVisionFrame(base64Jpeg)
+        }
     }
 
     fun describeLiveCameraFrameNow() {
@@ -2312,6 +2380,127 @@ class JarvisMainViewModel(application: Application) : AndroidViewModel(applicati
         }
     }
 
+    // ---- Voice API Providers & Modular Configuration
+
+    fun voiceFeatureSupportFor(config: VoiceProviderConfig): VoiceProviderFeatureSupport =
+        voiceProviderManager.featureSupportFor(config)
+
+    fun availableVoiceProvidersFor(capability: VoiceCapability): List<VoiceProviderConfig> =
+        voiceProviderManager.availableProvidersFor(capability)
+
+    fun saveAndVerifyVoiceProvider(
+        existingId: String?,
+        kind: VoiceProviderKind,
+        displayName: String,
+        endpointUrl: String,
+        sttModel: String,
+        ttsModel: String,
+        realtimeModel: String,
+        enabledCapabilities: Set<VoiceCapability>,
+        rawApiKey: String?,
+        priority: Int = 1
+    ) {
+        viewModelScope.launch {
+            val savedPreview = voiceProviderRepository.saveProvider(
+                existingId = existingId,
+                kind = kind,
+                displayName = displayName,
+                endpointUrl = endpointUrl,
+                sttModel = sttModel,
+                ttsModel = ttsModel,
+                realtimeModel = realtimeModel,
+                enabledCapabilities = enabledCapabilities,
+                rawApiKey = rawApiKey,
+                priority = priority
+            )
+            _uiState.update {
+                it.copy(
+                    testingVoiceProviderId = savedPreview.id,
+                    statusNotice = "Verifying connectivity to ${savedPreview.displayName}..."
+                )
+            }
+            val result = voiceProviderManager.testProviderConnection(savedPreview.id)
+            _uiState.update {
+                it.copy(
+                    testingVoiceProviderId = null,
+                    statusNotice = result.message
+                )
+            }
+        }
+    }
+
+    fun updateVoiceProviderKey(providerId: String, newRawKey: String) {
+        viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    testingVoiceProviderId = providerId,
+                    statusNotice = "Testing updated voice API key..."
+                )
+            }
+            val result = voiceProviderManager.updateKeyAndVerify(providerId, newRawKey)
+            _uiState.update {
+                it.copy(
+                    testingVoiceProviderId = null,
+                    statusNotice = result.message
+                )
+            }
+        }
+    }
+
+    fun removeVoiceProviderKey(providerId: String) {
+        voiceProviderRepository.removeProviderKey(providerId)
+        _uiState.update { it.copy(statusNotice = "Removed voice API key from encrypted vault.") }
+    }
+
+    fun testVoiceProviderConnection(providerId: String) {
+        viewModelScope.launch {
+            _uiState.update { it.copy(testingVoiceProviderId = providerId) }
+            val result = voiceProviderManager.testProviderConnection(providerId)
+            _uiState.update {
+                it.copy(
+                    testingVoiceProviderId = null,
+                    statusNotice = result.message
+                )
+            }
+        }
+    }
+
+    fun toggleVoiceProviderEnabled(providerId: String) {
+        voiceProviderRepository.toggleProviderEnabled(providerId)
+    }
+
+    fun deleteVoiceProvider(providerId: String) {
+        voiceProviderRepository.deleteProvider(providerId)
+    }
+
+    fun moveVoiceProviderPriority(providerId: String, delta: Int) {
+        voiceProviderRepository.moveProviderPriority(providerId, delta)
+    }
+
+    fun refreshVoicesForProvider(providerId: String) {
+        viewModelScope.launch {
+            val voices = voiceProviderManager.refreshVoicesForProvider(providerId)
+            _uiState.update {
+                it.copy(
+                    statusNotice = if (voices.isNotEmpty()) {
+                        "Loaded ${voices.size} available voice(s)."
+                    } else {
+                        "No dynamic voice catalog returned; using supported defaults."
+                    }
+                )
+            }
+        }
+    }
+
+    fun startRealtimeVoiceSession(liveCameraActive: Boolean) {
+        refreshPermissions()
+        voiceCoordinator.startRealtimeVoiceSession(liveCameraActive)
+    }
+
+    fun stopRealtimeVoiceSession() {
+        voiceCoordinator.stopRealtimeVoiceSession()
+    }
+
     // ---- Voice Settings
 
     fun updateVoiceSettings(
@@ -2320,21 +2509,35 @@ class JarvisMainViewModel(application: Application) : AndroidViewModel(applicati
         bargeIn: Boolean? = null,
         autoListen: Boolean? = null,
         quietMode: Boolean? = null,
-        speechRate: Float? = null
+        speechRate: Float? = null,
+        selectedSttProviderId: String? = null,
+        selectedTtsProviderId: String? = null,
+        selectedRealtimeProviderId: String? = null,
+        selectedVoiceId: String? = null,
+        languageTag: String? = null,
+        audioQuality: VoiceAudioQuality? = null,
+        autoFallbackEnabled: Boolean? = null,
+        androidNativeFallbackEnabled: Boolean? = null
     ) {
-        var nextSettings = _uiState.value.voiceSettings
-        _uiState.update { state ->
-            val cur = state.voiceSettings
-            nextSettings = cur.copy(
+        val nextSettings = voiceProviderRepository.updateVoiceSettings { cur ->
+            cur.copy(
                 handsFreeEnabled = handsFree ?: cur.handsFreeEnabled,
                 wakePhrase = wakePhrase ?: cur.wakePhrase,
                 bargeInEnabled = bargeIn ?: cur.bargeInEnabled,
                 autoListenAfterReply = autoListen ?: cur.autoListenAfterReply,
                 quietMode = quietMode ?: cur.quietMode,
-                speechRate = speechRate?.coerceIn(0.6f, 2.0f) ?: cur.speechRate
+                speechRate = speechRate?.coerceIn(0.5f, 2.0f) ?: cur.speechRate,
+                selectedSttProviderId = selectedSttProviderId ?: cur.selectedSttProviderId,
+                selectedTtsProviderId = selectedTtsProviderId ?: cur.selectedTtsProviderId,
+                selectedRealtimeProviderId = selectedRealtimeProviderId ?: cur.selectedRealtimeProviderId,
+                selectedVoiceId = selectedVoiceId ?: cur.selectedVoiceId,
+                languageTag = languageTag ?: cur.languageTag,
+                audioQuality = audioQuality ?: cur.audioQuality,
+                autoFallbackEnabled = autoFallbackEnabled ?: cur.autoFallbackEnabled,
+                androidNativeFallbackEnabled = androidNativeFallbackEnabled ?: cur.androidNativeFallbackEnabled
             )
-            state.copy(voiceSettings = nextSettings)
         }
+        _uiState.update { it.copy(voiceSettings = nextSettings) }
         voiceCoordinator.updateSettings(nextSettings)
     }
 

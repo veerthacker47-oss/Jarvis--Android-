@@ -583,76 +583,11 @@ private fun VoiceSection(
     viewModel: JarvisMainViewModel,
     modifier: Modifier = Modifier
 ) {
-    val vs = uiState.voiceSettings
-    val fieldColors = OutlinedTextFieldDefaults.colors(
-        focusedContainerColor = JarvisColors.SurfaceDark,
-        unfocusedContainerColor = JarvisColors.SurfaceDark,
-        focusedBorderColor = JarvisColors.AccentSilver,
-        unfocusedBorderColor = JarvisColors.Hairline,
-        focusedTextColor = JarvisColors.TextPrimary,
-        unfocusedTextColor = JarvisColors.TextPrimary
+    VoiceSettingsPanel(
+        uiState = uiState,
+        viewModel = viewModel,
+        modifier = modifier
     )
-
-    Column(
-        modifier = modifier.verticalScroll(rememberScrollState()),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
-    ) {
-        Text(
-            text = "Voice mode uses Speech-to-Text, natural Text-to-Speech, low-power VAD, real-time barge-in, and an Android 16 microphone foreground service when hands-free is enabled.",
-            style = MaterialTheme.typography.bodySmall,
-            color = JarvisColors.TextSecondary
-        )
-
-        VoiceToggleRow(
-            title = "Hands-Free Listening Mode",
-            subtitle = "Runs a persistent microphone foreground service notification when explicitly enabled.",
-            checked = vs.handsFreeEnabled,
-            onCheckedChange = { viewModel.updateVoiceSettings(handsFree = it) }
-        )
-
-        OutlinedTextField(
-            value = vs.wakePhrase,
-            onValueChange = { viewModel.updateVoiceSettings(wakePhrase = it) },
-            label = { Text("Wake Phrase") },
-            singleLine = true,
-            colors = fieldColors,
-            modifier = Modifier.fillMaxWidth()
-        )
-
-        VoiceToggleRow(
-            title = "Barge-In Interruption",
-            subtitle = "Immediately stop J.A.R.V.I.S. speech and capture your new command when you start speaking.",
-            checked = vs.bargeInEnabled,
-            onCheckedChange = { viewModel.updateVoiceSettings(bargeIn = it) }
-        )
-
-        VoiceToggleRow(
-            title = "Auto-Listen After Reply",
-            subtitle = "Continue listening hands-free for follow-up turns without pressing the mic button.",
-            checked = vs.autoListenAfterReply,
-            onCheckedChange = { viewModel.updateVoiceSettings(autoListen = it) }
-        )
-
-        VoiceToggleRow(
-            title = "Quiet Mode (Text Responses Only)",
-            subtitle = "Show responses on screen without speaking aloud.",
-            checked = vs.quietMode,
-            onCheckedChange = { viewModel.updateVoiceSettings(quietMode = it) }
-        )
-
-        Column {
-            Text(
-                text = "Speech Rate: ${"%.1f".format(vs.speechRate)}x",
-                style = MaterialTheme.typography.bodySmall,
-                color = JarvisColors.TextPrimary
-            )
-            Slider(
-                value = vs.speechRate,
-                onValueChange = { viewModel.updateVoiceSettings(speechRate = it) },
-                valueRange = 0.6f..2.0f
-            )
-        }
-    }
 }
 
 @Composable

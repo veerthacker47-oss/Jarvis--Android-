@@ -32,7 +32,7 @@ class AndroidSttTranscriber(
 
     fun isAvailable(): Boolean = SpeechRecognizer.isRecognitionAvailable(appContext)
 
-    fun startListening(callbacks: SttCallbacks) {
+    fun startListening(callbacks: SttCallbacks, languageTag: String = Locale.getDefault().toLanguageTag()) {
         mainHandler.post {
             if (!isAvailable()) {
                 callbacks.onError(
@@ -119,7 +119,7 @@ class AndroidSttTranscriber(
                     RecognizerIntent.EXTRA_LANGUAGE_MODEL,
                     RecognizerIntent.LANGUAGE_MODEL_FREE_FORM
                 )
-                putExtra(RecognizerIntent.EXTRA_LANGUAGE, Locale.getDefault().toLanguageTag())
+                putExtra(RecognizerIntent.EXTRA_LANGUAGE, languageTag.ifBlank { Locale.getDefault().toLanguageTag() })
                 putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
                 putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
                 putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, false)

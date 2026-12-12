@@ -30,7 +30,8 @@ data class JarvisCapabilitySnapshot(
     val enabledAgents: List<String>,
     val searchProvidersSummary: String,
     val activeTimersCount: Int,
-    val activeRemindersCount: Int
+    val activeRemindersCount: Int,
+    val voicePipelineSummary: String = "Android Native Speech"
 )
 
 object JarvisSystemProfile {
@@ -41,7 +42,8 @@ object JarvisSystemProfile {
         permissions: PermissionSnapshot,
         searchProvidersSummary: String,
         activeTimersCount: Int = 0,
-        activeRemindersCount: Int = 0
+        activeRemindersCount: Int = 0,
+        voicePipelineSummary: String = "Android Native Speech"
     ): JarvisCapabilitySnapshot {
         val enabled = providers.filter { it.enabled && it.keys.any { k -> k.enabled } }
             .sortedBy { it.priority }
@@ -68,7 +70,8 @@ object JarvisSystemProfile {
             enabledAgents = agents.filter { it.enabled }.map { "${it.name} (${it.id})" },
             searchProvidersSummary = searchProvidersSummary,
             activeTimersCount = activeTimersCount,
-            activeRemindersCount = activeRemindersCount
+            activeRemindersCount = activeRemindersCount,
+            voicePipelineSummary = voicePipelineSummary
         )
     }
 
@@ -88,6 +91,7 @@ object JarvisSystemProfile {
         appendLine("- Vision (images/video frames/live camera): ${if (snapshot.supportsVision) "ENABLED" else "UNAVAILABLE on active models"}.")
         appendLine("- Image generation: ${if (snapshot.supportsImageGeneration) "ENABLED" else "NOT CONFIGURED"}.")
         appendLine("- Web search & reading: ${snapshot.searchProvidersSummary}.")
+        appendLine("- Voice architecture: ${snapshot.voicePipelineSummary}.")
         appendLine("- Accessibility screen inspection & UI control: ${if (snapshot.accessibilityReady) "READY" else "DISABLED (ask user to enable Accessibility Service)"}.")
         appendLine("- MediaProjection OCR capture: ${if (snapshot.screenCaptureReady) "READY" else "NOT GRANTED"}.")
         appendLine("- Camera permission: ${if (snapshot.cameraGranted) "GRANTED" else "NOT GRANTED"} | Mic: ${if (snapshot.microphoneGranted) "GRANTED" else "NOT GRANTED"}.")

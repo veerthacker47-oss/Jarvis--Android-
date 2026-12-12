@@ -108,6 +108,7 @@ class JarvisTtsPlayer(context: Context) {
     fun speak(
         text: String,
         speechRate: Float = 1.0f,
+        languageTag: String = "",
         onComplete: (completedNormally: Boolean) -> Unit
     ) {
         val cleaned = cleanMarkdownForVoice(text)
@@ -124,6 +125,13 @@ class JarvisTtsPlayer(context: Context) {
         activeId = id
         onFinished = onComplete
 
+        if (languageTag.isNotBlank()) {
+            val requestedLocale = Locale.forLanguageTag(languageTag)
+            val langResult = runCatching { engine.setLanguage(requestedLocale) }.getOrDefault(TextToSpeech.LANG_NOT_SUPPORTED)
+            if (langResult == TextToSpeech.LANG_MISSING_DATA || langResult == TextToSpeech.LANG_NOT_SUPPORTED) {
+                runCatching { engine.setLanguage(Locale.US) }
+            }
+        }
         engine.setSpeechRate(speechRate.coerceIn(0.6f, 2.0f))
         engine.setPitch(0.98f)
         _isSpeaking.value = true

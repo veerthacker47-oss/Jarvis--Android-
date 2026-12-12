@@ -319,8 +319,20 @@ data class VoiceSettingsUi(
     val bargeInEnabled: Boolean = true,
     val autoListenAfterReply: Boolean = true,
     val quietMode: Boolean = false,
-    val speechRate: Float = 1.0f
-)
+    val speechRate: Float = 1.0f,
+    val selectedSttProviderId: String = VOICE_PROVIDER_ANDROID_NATIVE_ID,
+    val selectedTtsProviderId: String = VOICE_PROVIDER_ANDROID_NATIVE_ID,
+    val selectedRealtimeProviderId: String = "",
+    val selectedVoiceId: String = "",
+    val languageTag: String = "en-US",
+    val audioQuality: VoiceAudioQuality = VoiceAudioQuality.HIGH,
+    val autoFallbackEnabled: Boolean = true,
+    val androidNativeFallbackEnabled: Boolean = true
+) {
+    companion object {
+        const val VOICE_PROVIDER_ANDROID_NATIVE_ID = "voice_android_native"
+    }
+}
 
 data class PermissionSnapshot(
     val microphoneGranted: Boolean = false,

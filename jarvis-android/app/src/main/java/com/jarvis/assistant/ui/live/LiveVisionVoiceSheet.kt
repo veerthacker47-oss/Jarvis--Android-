@@ -80,6 +80,8 @@ fun LiveVisionVoiceSheet(
     onTalkOrBargeIn: () -> Unit,
     onDescribeCurrentFrame: () -> Unit,
     onInterrupt: () -> Unit,
+    onStartRealtimeSession: (liveCameraActive: Boolean) -> Unit,
+    onStopRealtimeSession: () -> Unit,
     onClose: () -> Unit
 ) {
     val context = LocalContext.current
@@ -94,6 +96,7 @@ fun LiveVisionVoiceSheet(
     DisposableEffect(Unit) {
         onDispose {
             onUpdateLatestFrame(null)
+            onStopRealtimeSession()
             analysisExecutor.shutdown()
         }
     }
@@ -113,6 +116,7 @@ fun LiveVisionVoiceSheet(
             Row(verticalAlignment = Alignment.CenterVertically) {
                 IconButton(onClick = {
                     onUpdateLatestFrame(null)
+                    onStopRealtimeSession()
                     onClose()
                 }) {
                     Icon(
@@ -132,6 +136,11 @@ fun LiveVisionVoiceSheet(
                         style = MaterialTheme.typography.labelSmall,
                         color = JarvisColors.TextSecondary
                     )
+                    Text(
+                        text = uiState.voicePipelineLabel,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = JarvisColors.AccentIce
+                    )
                 }
             }
             ParticleHumanFace(
@@ -141,9 +150,74 @@ fun LiveVisionVoiceSheet(
             )
         }
 
-        Spacer(Modifier.height(10.dp))
+        Spacer(Modifier.height(8.dp))
 
-        if (!uiState.hasVisionCapability) {
+        if (uiState.hasRealtimeVoiceConfigured) {
+            val rtName = uiState.selectedRealtimeProvider?.displayName ?: "Realtime Voice"
+            val visionSupported = uiState.selectedRealtimeProvider?.supportsVisionWithRealtime == true
+            Surface(
+                color = JarvisColors.SurfaceDark,
+                shape = RoundedCornerShape(12.dp),
+                border = BorderStroke(
+                    1.dp,
+                    if (uiState.realtimeVoiceActive) JarvisColors.AccentIce else JarvisColors.Hairline
+                ),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = if (uiState.realtimeVoiceActive) {
+                                "Real-Time Duplex Live ($rtName)"
+                            } else {
+                                "Real-Time Mode Ready ($rtName)"
+                            },
+                            style = MaterialTheme.typography.labelMedium,
+                            color = if (uiState.realtimeVoiceActive) JarvisColors.AccentIce else JarvisColors.PureWhite
+                        )
+                        Text(
+                            text = if (visionSupported) {
+                                "Streams camera frames + voice natively when active."
+                            } else {
+                                "Provider supports voice only; use Snapshot Analyze for camera frames."
+                            },
+                            style = MaterialTheme.typography.labelSmall,
+                            color = JarvisColors.TextSecondary
+                        )
+                    }
+                    Spacer(Modifier.width(8.dp))
+                    OutlinedButton(
+                        onClick = {
+                            if (uiState.realtimeVoiceActive) {
+                                onStopRealtimeSession()
+                            } else if (!uiState.permissions.microphoneGranted) {
+                                onRequestMicPermission()
+                            } else {
+                                onStartRealtimeSession(uiState.permissions.cameraGranted && !cameraPaused)
+                            }
+                        },
+                        border = BorderStroke(
+                            1.dp,
+                            if (uiState.realtimeVoiceActive) JarvisColors.DangerRed else JarvisColors.AccentIce
+                        )
+                    ) {
+                        Text(
+                            text = if (uiState.realtimeVoiceActive) "End Live" else "Go Live",
+                            color = if (uiState.realtimeVoiceActive) JarvisColors.DangerRed else JarvisColors.AccentIce
+                        )
+                    }
+                }
+            }
+            Spacer(Modifier.height(8.dp))
+        }
+
+        if (!uiState.hasVisionCapability && !(uiState.realtimeVoiceActive && uiState.realtimeVoiceSupportsVision)) {
             Surface(
                 color = JarvisColors.SurfaceElevated,
                 shape = RoundedCornerShape(14.dp),

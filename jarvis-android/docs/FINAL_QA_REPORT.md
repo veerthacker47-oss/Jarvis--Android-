@@ -78,7 +78,7 @@ The build workflows (`/.github/workflows/build-apk.yml` for the nested AI Studio
 
 | Category | Count / Target | Honest Status | Notes |
 |---|---|---|---|
-| Unit & Robolectric Tests | 16 files (including `UpgradeCapabilitiesAndFallbacksTest` and expanded `AutonomousExecutionAndRecoveryTest`) | **Written in Workspace — Not Executed Locally** | Added/updated tests for Room v1->v5 migration, checkpoint resumption, idempotent chat delivery, WorkManager `NetworkType.CONNECTED`/periodic queues, duplicate prevention, and security/agent boundaries; unexecuted locally (`NO_ANDROID_TOOLCHAIN`). |
+| Unit & Robolectric Tests | 17 files (including `UpgradeCapabilitiesAndFallbacksTest`, `AutonomousExecutionAndRecoveryTest`, and `VoiceProviderIntegrationTest`) | **Written in Workspace — Not Executed Locally** | Added/updated tests for Room v1->v5 migration, checkpoint resumption, idempotent chat delivery, WorkManager `NetworkType.CONNECTED`/periodic queues, modular Voice API adapters (OpenAI Audio, Gemini Voice/Live, ElevenLabs, Groq Whisper), encrypted voice keys, WebSocket live sessions, failover, and permission/barge-in handling; unexecuted locally (`NO_ANDROID_TOOLCHAIN`). |
 | Android Lint (`lintDebug`) | Debug variant | **Skipped (Not Executed, Not Passed)** | Removed from CI APK workflow and not run locally (`NO_ANDROID_TOOLCHAIN`). |
 | Instrumentation Tests | Android instrumentation | **Skipped (Not Executed, Not Passed)** | No device/emulator attached in container. |
 | Debug APK (`app-debug.apk`) | `com.jarvis.assistant.debug` (`minSdk 26`, `targetSdk 36`, `arm64-v8a`) | **Not Generated Locally / Pending GitHub Actions Run** | Workflow configured to build and verify with `aapt2` + `apksigner` once synced and executed on GitHub Actions. |
@@ -88,7 +88,7 @@ The build workflows (`/.github/workflows/build-apk.yml` for the nested AI Studio
 ## 5. 226-Requirement Audit Summary
 
 Per [`REQUIREMENTS_TRACEABILITY_226.md`](./REQUIREMENTS_TRACEABILITY_226.md):
-- **Implemented (`206`)**: `#2`–`#201`, `#204`–`#206`, `#224`–`#226` (all clean-room Kotlin/Compose/Room/Voice/Agent/Automation/Autonomous Scheduling/Continuous Awareness/Multimodal Upgrade modules, documentation, and honest reporting implemented in workspace).
+- **Implemented (`206`)**: `#2`–`#201`, `#204`–`#206`, `#224`–`#226` (all clean-room Kotlin/Compose/Room/Voice/Agent/Automation/Autonomous Scheduling/Continuous Awareness/Multimodal Upgrade/Universal Voice API Integration modules, documentation, and honest reporting implemented in workspace).
 - **Partially Implemented (`14`)**: `#202`, `#203`, `#208`, `#210`–`#212`, `#214`–`#220`, `#222` (unit/Robolectric test cases and static manifest/Gradle checks exist; test/lint execution was intentionally skipped in `build-apk.yml` and not executed locally).
 - **Not Verified (`6`)**: `#1` (generated APK), `#207` (live Kotlin compilation), `#209` (onboarding test), `#213` (chatbot test), `#221` (Galaxy A17 device test), `#223` (live `aapt2` APK artifact inspection).
 - **Not Implemented (`0`)**: All 226 requirements have corresponding implementation, configuration, preserved tests, or device checklists.

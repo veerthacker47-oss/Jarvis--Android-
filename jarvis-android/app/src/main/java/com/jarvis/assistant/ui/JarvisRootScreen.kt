@@ -221,6 +221,8 @@ fun JarvisRootScreen(
                         onTalkOrBargeIn = viewModel::onVoiceButtonPressed,
                         onDescribeCurrentFrame = viewModel::describeLiveCameraFrameNow,
                         onInterrupt = viewModel::interruptCurrentTurn,
+                        onStartRealtimeSession = viewModel::startRealtimeVoiceSession,
+                        onStopRealtimeSession = viewModel::stopRealtimeVoiceSession,
                         onClose = viewModel::navigateBackInApp
                     )
                 }

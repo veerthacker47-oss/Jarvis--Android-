@@ -21,6 +21,8 @@ import com.jarvis.assistant.domain.model.ResearchActivitySummary
 import com.jarvis.assistant.domain.model.ScheduledTask
 import com.jarvis.assistant.domain.model.SensitiveActionRequest
 import com.jarvis.assistant.domain.model.TimerEntry
+import com.jarvis.assistant.domain.model.VoiceCapability
+import com.jarvis.assistant.domain.model.VoiceProviderConfig
 import com.jarvis.assistant.domain.model.VoiceSettingsUi
 import com.jarvis.assistant.domain.model.WhatsAppActionLogEntry
 import com.jarvis.assistant.domain.model.WhatsAppWatchRule
@@ -69,6 +71,10 @@ data class JarvisUiState(
     val returnReport: ExecutionReturnReport? = null,
     val executionHistory: List<ExecutionHistoryEntry> = emptyList(),
     val voiceSettings: VoiceSettingsUi = VoiceSettingsUi(),
+    val voiceProviders: List<VoiceProviderConfig> = emptyList(),
+    val testingVoiceProviderId: String? = null,
+    val realtimeVoiceActive: Boolean = false,
+    val realtimeVoiceSupportsVision: Boolean = false,
     val permissions: PermissionSnapshot = PermissionSnapshot(),
     val pendingApproval: SensitiveActionRequest? = null,
     val pendingReminderConfirmation: ParsedReminderSchedule? = null,
@@ -140,4 +146,28 @@ data class JarvisUiState(
 
     val missedRemindersCount: Int
         get() = reminders.count { it.missed && !it.completed && !it.cancelled }
+
+    val selectedSttProvider: VoiceProviderConfig?
+        get() = voiceProviders.firstOrNull { it.id == voiceSettings.selectedSttProviderId }
+
+    val selectedTtsProvider: VoiceProviderConfig?
+        get() = voiceProviders.firstOrNull { it.id == voiceSettings.selectedTtsProviderId }
+
+    val selectedRealtimeProvider: VoiceProviderConfig?
+        get() = voiceSettings.selectedRealtimeProviderId.takeIf { it.isNotBlank() }?.let { id ->
+            voiceProviders.firstOrNull {
+                it.id == id && it.enabled && it.supports(VoiceCapability.REALTIME_VOICE) && it.hasUsableCredentials
+            }
+        }
+
+    val hasRealtimeVoiceConfigured: Boolean
+        get() = selectedRealtimeProvider != null
+
+    val voicePipelineLabel: String
+        get() {
+            val stt = selectedSttProvider?.displayName ?: "Unconfigured"
+            val tts = selectedTtsProvider?.displayName ?: "Unconfigured"
+            val rt = selectedRealtimeProvider?.displayName ?: "Turn-Based"
+            return "STT: $stt | TTS: $tts | Live: $rt"
+        }
 }
