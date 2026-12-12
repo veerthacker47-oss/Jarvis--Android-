@@ -2448,7 +2448,7 @@ class JarvisMainViewModel(application: Application) : AndroidViewModel(applicati
     }
 
     fun removeVoiceProviderKey(providerId: String) {
-        voiceProviderRepository.removeProviderKey(providerId)
+        voiceProviderRepository.removeProviderApiKey(providerId)
         _uiState.update { it.copy(statusNotice = "Removed voice API key from encrypted vault.") }
     }
 

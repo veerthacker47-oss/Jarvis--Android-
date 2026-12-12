@@ -139,7 +139,7 @@ class ImageGenerationClient(
         httpClient.newCall(req).execute().use { res ->
             val raw = res.body?.string().orEmpty()
             if (!res.isSuccessful) {
-                throw ApiErrorMapper.fromHttp(res.code, raw, candidate.provider.displayName)
+                throw ApiErrorMapper.fromHttpStatus(candidate.provider.displayName, res.code, raw)
             }
             val parsed = json.parseToJsonElement(raw).jsonObject
             val dataArr = parsed["data"]?.jsonArray ?: throw IllegalStateException("Response missing 'data' image array.")
@@ -201,7 +201,7 @@ class ImageGenerationClient(
         httpClient.newCall(req).execute().use { res ->
             val raw = res.body?.string().orEmpty()
             if (!res.isSuccessful) {
-                throw ApiErrorMapper.fromHttp(res.code, raw, candidate.provider.displayName)
+                throw ApiErrorMapper.fromHttpStatus(candidate.provider.displayName, res.code, raw)
             }
             val root = json.parseToJsonElement(raw).jsonObject
             val message = root["choices"]?.jsonArray?.firstOrNull()?.jsonObject?.get("message")?.jsonObject
@@ -304,7 +304,7 @@ class ImageGenerationClient(
         httpClient.newCall(req).execute().use { res ->
             val raw = res.body?.string().orEmpty()
             if (!res.isSuccessful) {
-                throw ApiErrorMapper.fromHttp(res.code, raw, candidate.provider.displayName)
+                throw ApiErrorMapper.fromHttpStatus(candidate.provider.displayName, res.code, raw)
             }
             val root = json.parseToJsonElement(raw).jsonObject
             val b64: String? = if (isImagen) {

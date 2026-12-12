@@ -59,7 +59,7 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.jarvis.assistant.domain.model.AssistantPhase
-import com.jarvis.assistant.ui.components.ParticleHumanFace
+import com.jarvis.assistant.ui.face.ParticleHumanFace
 import com.jarvis.assistant.ui.state.JarvisUiState
 import com.jarvis.assistant.ui.theme.JarvisColors
 import java.io.ByteArrayOutputStream
@@ -204,12 +204,12 @@ fun LiveVisionVoiceSheet(
                         },
                         border = BorderStroke(
                             1.dp,
-                            if (uiState.realtimeVoiceActive) JarvisColors.DangerRed else JarvisColors.AccentIce
+                            if (uiState.realtimeVoiceActive) JarvisColors.StatusDanger else JarvisColors.AccentIce
                         )
                     ) {
                         Text(
                             text = if (uiState.realtimeVoiceActive) "End Live" else "Go Live",
-                            color = if (uiState.realtimeVoiceActive) JarvisColors.DangerRed else JarvisColors.AccentIce
+                            color = if (uiState.realtimeVoiceActive) JarvisColors.StatusDanger else JarvisColors.AccentIce
                         )
                     }
                 }
@@ -221,14 +221,14 @@ fun LiveVisionVoiceSheet(
             Surface(
                 color = JarvisColors.SurfaceElevated,
                 shape = RoundedCornerShape(14.dp),
-                border = BorderStroke(1.dp, JarvisColors.DangerRed.copy(alpha = 0.6f)),
+                border = BorderStroke(1.dp, JarvisColors.StatusDanger.copy(alpha = 0.6f)),
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Column(modifier = Modifier.padding(14.dp)) {
                     Text(
                         text = "Vision Model Not Configured",
                         style = MaterialTheme.typography.titleSmall,
-                        color = JarvisColors.DangerRed
+                        color = JarvisColors.StatusDanger
                     )
                     Spacer(Modifier.height(4.dp))
                     Text(
@@ -383,7 +383,7 @@ fun LiveVisionVoiceSheet(
                     Text(
                         text = cameraError ?: if (cameraPaused) "PAUSED" else "LIVE VISION",
                         style = MaterialTheme.typography.labelSmall,
-                        color = if (cameraError != null) JarvisColors.DangerRed else JarvisColors.AccentIce,
+                        color = if (cameraError != null) JarvisColors.StatusDanger else JarvisColors.AccentIce,
                         modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
                     )
                 }
@@ -507,7 +507,7 @@ fun LiveVisionVoiceSheet(
                     .clip(CircleShape)
                     .background(JarvisColors.SurfaceElevated)
             ) {
-                Icon(Icons.Outlined.Stop, contentDescription = "Stop", tint = JarvisColors.DangerRed)
+                Icon(Icons.Outlined.Stop, contentDescription = "Stop", tint = JarvisColors.StatusDanger)
             }
         }
     }
