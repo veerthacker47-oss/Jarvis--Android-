@@ -5,6 +5,7 @@ import com.jarvis.assistant.ai.model.AiCompletionResponse
 import com.jarvis.assistant.ai.model.AiRole
 import com.jarvis.assistant.ai.model.AiToolCall
 import com.jarvis.assistant.ai.model.ConnectionTestResult
+import com.jarvis.assistant.ai.model.TokenUsage
 import com.jarvis.assistant.domain.model.ProviderConfig
 import com.jarvis.assistant.domain.model.ProviderKind
 import com.jarvis.assistant.security.SecretRedactor
@@ -80,22 +81,24 @@ class OpenAiCompatibleClient(
                     // Graceful handling if a custom/OmniRoute endpoint returns non-stream JSON
                     val raw = body.string()
                     val parsed = parseNonStreamingJson(raw)
-                    if (parsed.first.isNotEmpty()) {
-                        onDelta(parsed.first)
+                    if (parsed.text.isNotEmpty()) {
+                        onDelta(parsed.text)
                     }
                     return@withContext AiCompletionResponse(
-                        text = parsed.first,
-                        toolCalls = parsed.second,
+                        text = parsed.text,
+                        toolCalls = parsed.toolCalls,
                         providerId = provider.id,
                         providerName = provider.displayName,
                         modelId = modelId,
                         keyId = keyId,
-                        latencyMs = System.currentTimeMillis() - started
+                        latencyMs = System.currentTimeMillis() - started,
+                        usage = parsed.usage
                     )
                 }
 
                 val textBuilder = StringBuilder()
                 val toolAccumulators = sortedMapOf<Int, MutableToolAccumulator>()
+                var tokenUsage: TokenUsage? = null
 
                 BufferedReader(InputStreamReader(body.byteStream(), Charsets.UTF_8)).use { reader ->
                     var line: String?
@@ -111,6 +114,10 @@ class OpenAiCompatibleClient(
                         // Some gateways emit inline error object inside SSE stream
                         chunkObj["error"]?.let { errElem ->
                             throw ApiErrorMapper.fromHttpStatus(provider.displayName, 502, errElem.toString())
+                        }
+
+                        chunkObj["usage"]?.let { usageElem ->
+                            extractUsage(usageElem.jsonObject)?.let { tokenUsage = it }
                         }
 
                         val choices = chunkObj["choices"]?.jsonArray ?: continue
@@ -155,7 +162,8 @@ class OpenAiCompatibleClient(
                     providerName = provider.displayName,
                     modelId = modelId,
                     keyId = keyId,
-                    latencyMs = System.currentTimeMillis() - started
+                    latencyMs = System.currentTimeMillis() - started,
+                    usage = tokenUsage
                 )
             }
         } catch (e: Exception) {
@@ -334,6 +342,15 @@ class OpenAiCompatibleClient(
             )
         }
 
+        if (request.requireStructuredJsonOutput && provider.supportsJsonMode && request.tools.isEmpty()) {
+            put(
+                "response_format",
+                buildJsonObject {
+                    put("type", "json_object")
+                }
+            )
+        }
+
         if (provider.kind == ProviderKind.OMNIROUTE) {
             put(
                 "omniroute",
@@ -345,7 +362,13 @@ class OpenAiCompatibleClient(
         }
     }
 
-    private fun parseNonStreamingJson(raw: String): Pair<String, List<AiToolCall>> {
+    private data class NonStreamingParsed(
+        val text: String,
+        val toolCalls: List<AiToolCall>,
+        val usage: TokenUsage?
+    )
+
+    private fun parseNonStreamingJson(raw: String): NonStreamingParsed {
         val root = json.parseToJsonElement(raw).jsonObject
         val msg = root["choices"]?.jsonArray?.firstOrNull()?.jsonObject?.get("message")?.jsonObject
         val text = msg?.get("content")?.jsonPrimitive?.contentOrNull.orEmpty()
@@ -359,7 +382,15 @@ class OpenAiCompatibleClient(
                 argumentsJson = fn["arguments"]?.jsonPrimitive?.contentOrNull ?: "{}"
             )
         }.orEmpty()
-        return text to calls
+        val usage = root["usage"]?.jsonObject?.let { extractUsage(it) }
+        return NonStreamingParsed(text = text, toolCalls = calls, usage = usage)
+    }
+
+    private fun extractUsage(usageObj: JsonObject): TokenUsage? {
+        val prompt = usageObj["prompt_tokens"]?.jsonPrimitive?.contentOrNull?.toIntOrNull() ?: 0
+        val completion = usageObj["completion_tokens"]?.jsonPrimitive?.contentOrNull?.toIntOrNull() ?: 0
+        val total = usageObj["total_tokens"]?.jsonPrimitive?.contentOrNull?.toIntOrNull() ?: (prompt + completion)
+        return if (prompt == 0 && completion == 0 && total == 0) null else TokenUsage(prompt, completion, total)
     }
 
     private fun resolveChatUrl(baseUrl: String): String {

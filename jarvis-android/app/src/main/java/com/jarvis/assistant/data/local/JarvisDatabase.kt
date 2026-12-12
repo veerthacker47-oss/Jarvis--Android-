@@ -201,6 +201,38 @@ object JarvisDatabaseMigrations {
             db.execSQL("CREATE INDEX IF NOT EXISTS index_timers_targetEpochMs ON timers (targetEpochMs)")
         }
     }
+
+    /**
+     * Non-destructive schema migration from v5 to v6 adding persistent multimodal agent
+     * execution checkpoints (`agent_task_checkpoints`) including pending approval gating state.
+     */
+    val MIGRATION_5_6: Migration = object : Migration(5, 6) {
+        override fun migrate(db: SupportSQLiteDatabase) {
+            db.execSQL(
+                """
+                CREATE TABLE IF NOT EXISTS agent_task_checkpoints (
+                    taskId TEXT NOT NULL PRIMARY KEY,
+                    goal TEXT NOT NULL,
+                    planJson TEXT NOT NULL DEFAULT '[]',
+                    completedStepsJson TEXT NOT NULL DEFAULT '[]',
+                    currentStepIndex INTEGER NOT NULL DEFAULT 0,
+                    lastScreenDigest TEXT NOT NULL DEFAULT '',
+                    lastScreenStateVersion INTEGER NOT NULL DEFAULT 0,
+                    lastActionJson TEXT NOT NULL DEFAULT '',
+                    lastActionOutcome TEXT NOT NULL DEFAULT '',
+                    activeProviderName TEXT NOT NULL DEFAULT '',
+                    activeModelId TEXT NOT NULL DEFAULT '',
+                    pendingApprovalJson TEXT,
+                    status TEXT NOT NULL DEFAULT 'RUNNING',
+                    sequenceCounter INTEGER NOT NULL DEFAULT 0,
+                    updatedAtMs INTEGER NOT NULL DEFAULT 0
+                )
+                """.trimIndent()
+            )
+            db.execSQL("CREATE INDEX IF NOT EXISTS index_agent_task_checkpoints_updatedAtMs ON agent_task_checkpoints (updatedAtMs)")
+            db.execSQL("CREATE INDEX IF NOT EXISTS index_agent_task_checkpoints_status ON agent_task_checkpoints (status)")
+        }
+    }
 }
 
 @Database(
@@ -217,9 +249,10 @@ object JarvisDatabaseMigrations {
         CapturedKnowledgeEntity::class,
         WhatsAppWatchRuleEntity::class,
         WhatsAppActionLogEntity::class,
-        TimerEntity::class
+        TimerEntity::class,
+        AgentTaskCheckpointEntity::class
     ],
-    version = 5,
+    version = 6,
     exportSchema = true
 )
 abstract class JarvisDatabase : RoomDatabase() {
@@ -234,6 +267,7 @@ abstract class JarvisDatabase : RoomDatabase() {
     abstract fun whatsAppWatchRuleDao(): WhatsAppWatchRuleDao
     abstract fun whatsAppActionLogDao(): WhatsAppActionLogDao
     abstract fun timerDao(): TimerDao
+    abstract fun agentCheckpointDao(): AgentCheckpointDao
 
     companion object {
         const val DATABASE_NAME = "jarvis_assistant.db"
@@ -252,7 +286,8 @@ abstract class JarvisDatabase : RoomDatabase() {
                         JarvisDatabaseMigrations.MIGRATION_1_2,
                         JarvisDatabaseMigrations.MIGRATION_2_3,
                         JarvisDatabaseMigrations.MIGRATION_3_4,
-                        JarvisDatabaseMigrations.MIGRATION_4_5
+                        JarvisDatabaseMigrations.MIGRATION_4_5,
+                        JarvisDatabaseMigrations.MIGRATION_5_6
                     )
                     .build()
                     .also { instance = it }

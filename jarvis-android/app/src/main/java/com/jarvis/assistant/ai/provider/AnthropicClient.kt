@@ -5,6 +5,7 @@ import com.jarvis.assistant.ai.model.AiCompletionResponse
 import com.jarvis.assistant.ai.model.AiRole
 import com.jarvis.assistant.ai.model.AiToolCall
 import com.jarvis.assistant.ai.model.ConnectionTestResult
+import com.jarvis.assistant.ai.model.TokenUsage
 import com.jarvis.assistant.domain.model.ProviderConfig
 import com.jarvis.assistant.security.SecretRedactor
 import kotlinx.coroutines.Dispatchers
@@ -72,6 +73,8 @@ class AnthropicClient(
 
                 val textBuilder = StringBuilder()
                 val activeTools = sortedMapOf<Int, MutableToolState>()
+                var inputTokens = 0
+                var outputTokens = 0
 
                 BufferedReader(InputStreamReader(body.byteStream(), Charsets.UTF_8)).use { reader ->
                     var line: String?
@@ -83,6 +86,14 @@ class AnthropicClient(
 
                         val eventObj = runCatching { json.parseToJsonElement(data).jsonObject }.getOrNull() ?: continue
                         when (eventObj["type"]?.jsonPrimitive?.contentOrNull) {
+                            "message_start" -> {
+                                val usageObj = eventObj["message"]?.jsonObject?.get("usage")?.jsonObject
+                                usageObj?.get("input_tokens")?.jsonPrimitive?.contentOrNull?.toIntOrNull()?.let { inputTokens = it }
+                            }
+                            "message_delta" -> {
+                                val usageObj = eventObj["usage"]?.jsonObject
+                                usageObj?.get("output_tokens")?.jsonPrimitive?.contentOrNull?.toIntOrNull()?.let { outputTokens = it }
+                            }
                             "content_block_start" -> {
                                 val index = eventObj["index"]?.jsonPrimitive?.contentOrNull?.toIntOrNull() ?: 0
                                 val block = eventObj["content_block"]?.jsonObject
@@ -121,6 +132,10 @@ class AnthropicClient(
                     .filter { it.name.isNotBlank() }
                     .map { AiToolCall(it.id, it.name, it.jsonArgs.ifBlank { "{}" }) }
 
+                val usage = if (inputTokens > 0 || outputTokens > 0) {
+                    TokenUsage(inputTokens, outputTokens, inputTokens + outputTokens)
+                } else null
+
                 AiCompletionResponse(
                     text = textBuilder.toString(),
                     toolCalls = calls,
@@ -128,7 +143,8 @@ class AnthropicClient(
                     providerName = provider.displayName,
                     modelId = modelId,
                     keyId = keyId,
-                    latencyMs = System.currentTimeMillis() - started
+                    latencyMs = System.currentTimeMillis() - started,
+                    usage = usage
                 )
             }
         } catch (e: Exception) {

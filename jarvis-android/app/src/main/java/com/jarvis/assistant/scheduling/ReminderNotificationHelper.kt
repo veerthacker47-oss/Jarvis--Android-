@@ -376,6 +376,83 @@ object ReminderNotificationHelper {
         manager.cancel(timerNotificationId(timerId))
     }
 
+    fun showVoiceRebootRecoveryNotification(context: Context, reason: String): Boolean {
+        if (!canPostNotifications(context)) {
+            return false
+        }
+        ensureChannel(context)
+        val manager = context.getSystemService(NotificationManager::class.java) ?: return false
+
+        val openAppIntent = PendingIntent.getActivity(
+            context,
+            8801,
+            Intent(context, MainActivity::class.java).apply {
+                flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+                putExtra("jarvis_action", "resume_voice_service")
+            },
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        val notification = NotificationCompat.Builder(context, TASK_CHANNEL_ID)
+            .setSmallIcon(R.drawable.ic_launcher_foreground)
+            .setContentTitle("J.A.R.V.I.S. Ready After Restart")
+            .setContentText(reason)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(reason))
+            .setAutoCancel(true)
+            .setContentIntent(openAppIntent)
+            .setCategory(NotificationCompat.CATEGORY_STATUS)
+            .setPriority(NotificationCompat.PRIORITY_DEFAULT)
+            .build()
+
+        return runCatching {
+            manager.notify(VOICE_REBOOT_NOTIFICATION_ID, notification)
+            true
+        }.getOrDefault(false)
+    }
+
+    fun showPendingApprovalNotification(
+        context: Context,
+        request: com.jarvis.assistant.domain.model.SensitiveActionRequest
+    ): Boolean {
+        if (!canPostNotifications(context)) {
+            return false
+        }
+        ensureChannel(context)
+        val manager = context.getSystemService(NotificationManager::class.java) ?: return false
+
+        val openAppIntent = PendingIntent.getActivity(
+            context,
+            requestCode("approval-${request.id}", 19),
+            Intent(context, MainActivity::class.java).apply {
+                flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+                putExtra("jarvis_action", "review_pending_approval")
+            },
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        val body = "${request.category.label}: ${request.summary}"
+        val notification = NotificationCompat.Builder(context, CHANNEL_ID)
+            .setSmallIcon(R.drawable.ic_launcher_foreground)
+            .setContentTitle("Approval Required (${request.agentName})")
+            .setContentText(body)
+            .setStyle(NotificationCompat.BigTextStyle().bigText("$body\n\nOpen J.A.R.V.I.S. to approve or reject before execution."))
+            .setAutoCancel(true)
+            .setContentIntent(openAppIntent)
+            .setCategory(NotificationCompat.CATEGORY_RECOMMENDATION)
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .build()
+
+        return runCatching {
+            manager.notify(PENDING_APPROVAL_NOTIFICATION_ID, notification)
+            true
+        }.getOrDefault(false)
+    }
+
+    fun cancelPendingApprovalNotification(context: Context) {
+        val manager = context.getSystemService(NotificationManager::class.java) ?: return
+        manager.cancel(PENDING_APPROVAL_NOTIFICATION_ID)
+    }
+
     private fun formatDurationLabel(durationMs: Long): String {
         val totalSec = (durationMs / 1000L).coerceAtLeast(1L)
         val hours = totalSec / 3600L
@@ -392,6 +469,9 @@ object ReminderNotificationHelper {
         val manager = context.getSystemService(NotificationManager::class.java) ?: return
         manager.cancel(notificationId(reminderId))
     }
+
+    private const val VOICE_REBOOT_NOTIFICATION_ID = 4098
+    private const val PENDING_APPROVAL_NOTIFICATION_ID = 4099
 
     private fun notificationId(reminderId: String): Int =
         30_000 + (reminderId.hashCode() and 0x7FFF)

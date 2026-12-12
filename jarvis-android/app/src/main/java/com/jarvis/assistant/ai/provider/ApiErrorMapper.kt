@@ -46,6 +46,9 @@ object ApiErrorMapper {
                     lower.contains("support image input") ||
                     lower.contains("does not support vision") ||
                     lower.contains("multimodal") ||
+                    lower.contains("response_format") ||
+                    lower.contains("json_object") ||
+                    lower.contains("json_schema") ||
                     lower.contains("unknown parameter: tools")
                 ) ->
                 FailureKind.CAPABILITY_MISMATCH

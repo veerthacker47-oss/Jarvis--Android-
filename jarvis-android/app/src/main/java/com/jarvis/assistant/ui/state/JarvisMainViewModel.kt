@@ -5,83 +5,53 @@ import android.content.Intent
 import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
-import com.jarvis.assistant.agents.AgentOrchestrator
-import com.jarvis.assistant.agents.AgentRegistry
-import com.jarvis.assistant.agents.AgentWorkspaceBridge
 import com.jarvis.assistant.agents.ApprovalDecision
-import com.jarvis.assistant.agents.ApprovalGate
-import com.jarvis.assistant.agents.ChatToolExecutor
-import com.jarvis.assistant.agents.DeepResearchEngine
-import com.jarvis.assistant.agents.DeepResearchResult
-import com.jarvis.assistant.agents.ToolSandbox
-import com.jarvis.assistant.agents.WebResearchEngine
-import com.jarvis.assistant.ai.ConversationEngine
 import com.jarvis.assistant.ai.ImageGenerationClient
 import com.jarvis.assistant.ai.JarvisCapabilitySnapshot
-import com.jarvis.assistant.ai.JarvisSystemProfile
-import com.jarvis.assistant.ai.routing.ProviderRepository
-import com.jarvis.assistant.ai.routing.ProviderRouter
+import com.jarvis.assistant.ai.model.ModelSelectionPolicy
 import com.jarvis.assistant.automation.AccessibilityBridge
-import com.jarvis.assistant.automation.AndroidDeviceAutomationBridge
-import com.jarvis.assistant.automation.ContinuousAwarenessPolicy
-import com.jarvis.assistant.automation.JarvisOverlayController
-import com.jarvis.assistant.automation.NotificationAccessPolicy
-import com.jarvis.assistant.automation.NotificationBridge
 import com.jarvis.assistant.automation.PermissionCatalog
 import com.jarvis.assistant.automation.PermissionItemId
 import com.jarvis.assistant.automation.ScreenCaptureConsentManager
-import com.jarvis.assistant.automation.ScreenUnderstandingEngine
-import com.jarvis.assistant.automation.WhatsAppAwarenessEngine
-import com.jarvis.assistant.data.local.AssistantPersistenceRepository
-import com.jarvis.assistant.domain.model.AgentRun
 import com.jarvis.assistant.domain.model.AgentRunStatus
 import com.jarvis.assistant.domain.model.AssistantPhase
 import com.jarvis.assistant.domain.model.AutonomousTaskStatus
+import com.jarvis.assistant.domain.model.BackgroundVoiceServiceState
 import com.jarvis.assistant.domain.model.ChatAttachment
 import com.jarvis.assistant.domain.model.ChatConversation
 import com.jarvis.assistant.domain.model.ChatMessage
 import com.jarvis.assistant.domain.model.ExecutionHistoryEntry
-import com.jarvis.assistant.domain.model.GeneratedImageArtifact
-import com.jarvis.assistant.domain.model.KnowledgeSourceType
 import com.jarvis.assistant.domain.model.MemoryCategory
 import com.jarvis.assistant.domain.model.MessageSender
 import com.jarvis.assistant.domain.model.ModelCapability
+import com.jarvis.assistant.domain.model.ModelCostPolicy
+import com.jarvis.assistant.domain.model.ModelCostTier
+import com.jarvis.assistant.domain.model.PrivacyLevel
 import com.jarvis.assistant.domain.model.ProviderKind
 import com.jarvis.assistant.domain.model.RecurrenceRule
 import com.jarvis.assistant.domain.model.ReminderEntry
-import com.jarvis.assistant.domain.model.ResearchActivitySummary
 import com.jarvis.assistant.domain.model.ScheduledTask
-import com.jarvis.assistant.domain.model.SourceCitation
+import com.jarvis.assistant.domain.model.SelectionMode
 import com.jarvis.assistant.domain.model.TaskCategory
 import com.jarvis.assistant.domain.model.TaskResourceLockGroup
 import com.jarvis.assistant.domain.model.TimerEntry
-import com.jarvis.assistant.domain.model.VerificationStatus
 import com.jarvis.assistant.domain.model.VoiceAudioQuality
 import com.jarvis.assistant.domain.model.VoiceCapability
 import com.jarvis.assistant.domain.model.VoiceProviderConfig
 import com.jarvis.assistant.domain.model.VoiceProviderFeatureSupport
 import com.jarvis.assistant.domain.model.VoiceProviderKind
 import com.jarvis.assistant.domain.model.WhatsAppWatchRule
-import com.jarvis.assistant.knowledge.AutomaticKnowledgeCaptureEngine
 import com.jarvis.assistant.media.MediaAttachmentProcessor
 import com.jarvis.assistant.planning.TaskPlanningEngine
-import com.jarvis.assistant.research.SearchSettingsRepository
-import com.jarvis.assistant.scheduling.AutonomousTaskCoordinator
-import com.jarvis.assistant.scheduling.AutonomousTaskScheduler
+import com.jarvis.assistant.runtime.JarvisRuntimeContainer
 import com.jarvis.assistant.scheduling.NaturalLanguageReminderParser
-import com.jarvis.assistant.scheduling.NetworkConnectivityMonitor
 import com.jarvis.assistant.scheduling.ParsedReminderSchedule
 import com.jarvis.assistant.scheduling.ReminderNotificationHelper
 import com.jarvis.assistant.scheduling.ReminderParseOutcome
-import com.jarvis.assistant.scheduling.ReminderScheduler
-import com.jarvis.assistant.scheduling.TimerScheduler
-import com.jarvis.assistant.security.EncryptedKeyVault
 import com.jarvis.assistant.security.SecretRedactor
 import com.jarvis.assistant.time.IstTime
-import com.jarvis.assistant.voice.VoiceSessionCoordinator
-import com.jarvis.assistant.voice.provider.VoiceProviderManager
-import com.jarvis.assistant.voice.provider.VoiceProviderRepository
-import kotlinx.coroutines.CancellationException
+import com.jarvis.assistant.voice.JarvisVoiceService
+import com.jarvis.assistant.voice.JarvisVoiceServiceBus
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -97,382 +67,42 @@ import java.io.File
 import java.time.Instant
 import java.time.ZonedDateTime
 import java.util.UUID
-import java.util.concurrent.atomic.AtomicReference
 
 class JarvisMainViewModel(application: Application) : AndroidViewModel(application) {
 
-    private val keyVault = EncryptedKeyVault(application)
-    private val providerRepository = ProviderRepository(application, keyVault)
-    private val providerRouter = ProviderRouter(providerRepository)
-    private val searchSettings = SearchSettingsRepository(application, keyVault)
-    private val voiceProviderRepository = VoiceProviderRepository(application, keyVault)
-    private val voiceProviderManager = VoiceProviderManager.buildDefault(application, voiceProviderRepository)
+    private val runtime = JarvisRuntimeContainer.getInstance(application)
+    private val providerRepository = runtime.providerRepository
+    private val providerRouter = runtime.providerRouter
+    private val searchSettings = runtime.searchSettings
+    private val voiceProviderRepository = runtime.voiceProviderRepository
+    private val voiceProviderManager = runtime.voiceProviderManager
 
-    private val persistenceRepo = AssistantPersistenceRepository(application)
-    private val reminderScheduler = ReminderScheduler(application)
-    private val timerScheduler = TimerScheduler(application)
-    private val taskScheduler = AutonomousTaskScheduler(application)
-    private val networkMonitor = NetworkConnectivityMonitor(application)
-    private val taskCoordinator = AutonomousTaskCoordinator.shared(application)
+    private val persistenceRepo = runtime.persistenceRepo
+    private val reminderScheduler = runtime.reminderScheduler
+    private val timerScheduler = runtime.timerScheduler
+    private val taskScheduler = runtime.taskScheduler
+    private val networkMonitor = runtime.networkMonitor
+    private val taskCoordinator = runtime.taskCoordinator
 
-    private val agentRegistry = AgentRegistry(application)
-    private val approvalGate = ApprovalGate()
-    private val webResearchEngine = WebResearchEngine(searchSettings = searchSettings)
-    private val deepResearchEngine = DeepResearchEngine(webResearchEngine)
-    private val mediaProcessor = MediaAttachmentProcessor(application)
-    private val imageGenClient = ImageGenerationClient(application, providerRouter)
-    private val latestLiveCameraFrame = AtomicReference<String?>(null)
+    private val agentRegistry = runtime.agentRegistry
+    private val approvalGate = runtime.approvalGate
+    private val imageGenClient = runtime.imageGenClient
+    private val latestLiveCameraFrame = runtime.latestLiveCameraFrame
+    private val mediaProcessor = runtime.mediaProcessor
 
-    private val workspaceBridge: AgentWorkspaceBridge = object : AgentWorkspaceBridge {
-        override fun saveNote(title: String, body: String): String {
-            saveNote(existingId = null, title = title, body = body)
-            return "Saved note '$title'."
-        }
-
-        override fun searchNotes(query: String): List<String> {
-            val q = query.trim().lowercase()
-            return _uiState.value.notes
-                .filter { q.isEmpty() || it.title.lowercase().contains(q) || it.body.lowercase().contains(q) }
-                .map { "${it.title}: ${it.body}" }
-        }
-
-        override fun saveMemory(category: String, content: String): String {
-            val result = runBlocking(Dispatchers.IO) {
-                persistenceRepo.saveOrUpdateMemory(existingId = null, category = category, content = content)
-            }
-            return result.fold(
-                onSuccess = { "Saved persistent memory entry under '${it.category}'." },
-                onFailure = { err -> err.message ?: "Refused to save memory entry." }
-            )
-        }
-
-        override fun createReminder(title: String, description: String, delayMinutes: Long): String {
-            val triggerAt = System.currentTimeMillis() + (delayMinutes.coerceAtLeast(1L) * 60_000L)
-            val tz = IstTime.ZONE_ID_STRING
-            val entry = ReminderEntry(
-                title = title.trim().ifEmpty { "Scheduled Reminder" },
-                description = description.trim(),
-                scheduledEpochMs = triggerAt,
-                timezoneId = tz
-            )
-            val outcome = reminderScheduler.scheduleReminder(entry)
-            runBlocking(Dispatchers.IO) {
-                persistenceRepo.upsertReminder(outcome.reminder)
-            }
-            return "Scheduled '${outcome.reminder.title}' for ${
-                NaturalLanguageReminderParser.formatForDisplay(triggerAt, tz)
-            } (${outcome.userNotice})."
-        }
-
-        override fun createNaturalReminder(command: String, titleOverride: String?): String {
-            return when (val parsed = NaturalLanguageReminderParser.parse(command, explicitTitleOverride = titleOverride)) {
-                is ReminderParseOutcome.Failed -> "Could not parse reminder time: ${parsed.reason}"
-                is ReminderParseOutcome.Parsed -> {
-                    val s = parsed.schedule
-                    val entry = ReminderEntry(
-                        title = s.title,
-                        description = s.description,
-                        scheduledEpochMs = s.scheduledEpochMs,
-                        timezoneId = s.timezoneId,
-                        recurrenceRule = s.recurrenceRule,
-                        recurrenceDayOfWeek = s.recurrenceDayOfWeek
-                    )
-                    val outcome = reminderScheduler.scheduleReminder(entry)
-                    runBlocking(Dispatchers.IO) {
-                        persistenceRepo.upsertReminder(outcome.reminder)
-                    }
-                    "Scheduled '${s.title}' for ${s.formattedDateTime}. ${outcome.userNotice}"
-                }
-            }
-        }
-
-        override fun saveKnowledgeFinding(
-            title: String,
-            summary: String,
-            topic: String,
-            sourceApp: String,
-            sourceUrl: String
-        ): String {
-            val saved = runBlocking(Dispatchers.IO) {
-                knowledgeCaptureEngine.captureStructuredFinding(
-                    title = title,
-                    summary = summary,
-                    topic = topic,
-                    sourceType = KnowledgeSourceType.AGENT_NOTE,
-                    sourceApp = sourceApp,
-                    sourceUrl = sourceUrl,
-                    verificationStatus = if (sourceUrl.isNotBlank()) VerificationStatus.VERIFIED_SOURCE else VerificationStatus.SCREEN_OBSERVED,
-                    alsoSyncToNotes = true
-                )
-            }
-            return if (saved != null) {
-                "Captured structured finding '${saved.title}' under '${saved.topic}'."
-            } else {
-                "Finding skipped (insufficient or restricted content)."
-            }
-        }
-
-        override fun findCrossAppKnowledge(query: String): List<String> {
-            val q = query.trim().lowercase()
-            return _uiState.value.capturedKnowledge
-                .filter { q.isEmpty() || it.title.lowercase().contains(q) || it.topic.lowercase().contains(q) || it.summary.lowercase().contains(q) }
-                .take(10)
-                .map { "[${it.sourceApp} • ${it.topic}] ${it.title}: ${it.summary.take(180)}" }
-        }
-
-        override fun createTimer(label: String, durationSeconds: Long): String {
-            return createAndScheduleTimerSync(label, durationSeconds)
-        }
-
-        override fun listActiveTimers(): String {
-            val active = _uiState.value.timers.filter { !it.completed && !it.cancelled }
-            return if (active.isEmpty()) {
-                "No active countdown timers."
-            } else {
-                val now = System.currentTimeMillis()
-                active.joinToString("\n") { timer ->
-                    val remSec = ((timer.targetEpochMs - now) / 1000L).coerceAtLeast(0L)
-                    "- ${timer.label}: ${formatDurationShort(remSec)} remaining (${timer.statusNote})"
-                }
-            }
-        }
-
-        override suspend fun runDeepResearch(query: String, deep: Boolean): DeepResearchResult? {
-            return deepResearchEngine.executeResearch(query, deepMode = deep)
-        }
-
-        override suspend fun generateImageArtifact(
-            prompt: String,
-            aspectRatio: String
-        ): ImageGenerationClient.GenerationOutcome? {
-            return imageGenClient.generateImage(prompt, aspectRatio)
-        }
-
-        override suspend fun scheduleBackgroundTask(
-            title: String,
-            goal: String,
-            agentNameOrId: String?,
-            delayMinutes: Long
-        ): String {
-            val cleanGoal = SecretRedactor.redact(goal.trim())
-            if (cleanGoal.isEmpty()) {
-                return "Background task goal cannot be blank."
-            }
-            val existing = withContext(Dispatchers.IO) {
-                persistenceRepo.findActiveDuplicateScheduledTask(cleanGoal)
-            }
-            if (existing != null) {
-                taskScheduler.enqueueUniqueSweepWorker(existing.id)
-                return "An active background task already exists for this goal: '${existing.title}' (${existing.status.label})."
-            }
-
-            val now = System.currentTimeMillis()
-            val plannedOutcome = TaskPlanningEngine.planFromNaturalLanguage(cleanGoal, agentRegistry, now)
-            val baseTask = plannedOutcome.tasks.firstOrNull()
-            val requestedAgent = agentNameOrId?.takeIf { it.isNotBlank() }?.let { query ->
-                agentRegistry.snapshot().firstOrNull {
-                    it.id.equals(query, ignoreCase = true) ||
-                        it.name.equals(query, ignoreCase = true) ||
-                        it.name.contains(query, ignoreCase = true)
-                }
-            }
-            val startAt = if (delayMinutes > 0L) now + (delayMinutes * 60_000L) else now + 1_000L
-            val initialStatus = if (delayMinutes > 0L) AutonomousTaskStatus.SCHEDULED else AutonomousTaskStatus.PENDING
-            val newTask = if (baseTask != null) {
-                baseTask.copy(
-                    title = title.trim().ifBlank { baseTask.title }.take(68),
-                    goalPrompt = cleanGoal,
-                    assignedAgentId = requestedAgent?.id ?: baseTask.assignedAgentId,
-                    assignedAgentName = requestedAgent?.name ?: baseTask.assignedAgentName,
-                    scheduledStartMs = startAt,
-                    status = initialStatus,
-                    updatedAtMs = now
-                )
-            } else {
-                val fallbackAgent = requestedAgent ?: agentRegistry.findById(AgentRegistry.ID_RESEARCH)
-                ScheduledTask(
-                    title = title.trim().ifBlank { cleanGoal.take(64) },
-                    description = cleanGoal,
-                    goalPrompt = cleanGoal,
-                    assignedAgentId = fallbackAgent?.id ?: AgentRegistry.ID_RESEARCH,
-                    assignedAgentName = fallbackAgent?.name ?: "Research Agent",
-                    category = TaskCategory.WEB_RESEARCH,
-                    scheduledStartMs = startAt,
-                    status = initialStatus,
-                    timezoneId = IstTime.ZONE_ID_STRING,
-                    createdAtMs = now,
-                    updatedAtMs = now
-                )
-            }
-
-            withContext(Dispatchers.IO) {
-                persistenceRepo.upsertScheduledTask(newTask)
-                taskScheduler.scheduleTask(newTask, now)
-                if (delayMinutes == 0L) {
-                    taskScheduler.enqueueUniqueSweepWorker(newTask.id)
-                }
-            }
-            taskCoordinator.triggerImmediateSweep(newTask.id)
-            return "Queued persistent background task '${newTask.title}' (${newTask.assignedAgentName}). It will continue safely in WorkManager even if you close JARVIS or switch apps, and deliver results here upon completion."
-        }
-    }
-
-    private val notificationPolicy = NotificationAccessPolicy(application)
-    private val awarenessPolicy = ContinuousAwarenessPolicy(application)
-    private val knowledgeCaptureEngine = AutomaticKnowledgeCaptureEngine(persistenceRepo)
-    private val whatsAppAwarenessEngine = WhatsAppAwarenessEngine(
-        context = application,
-        repository = persistenceRepo,
-        notifier = { sender, body, autoReplied ->
-            ReminderNotificationHelper.showWhatsAppAwarenessNotification(
-                context = application,
-                senderOrGroup = sender,
-                summary = body,
-                autoReplied = autoReplied
-            )
-            _uiState.update {
-                it.copy(
-                    statusNotice = if (autoReplied) {
-                        "WhatsApp auto-replied to $sender"
-                    } else {
-                        "WhatsApp follow-up saved from $sender"
-                    }
-                )
-            }
-        }
-    )
-    private val screenUnderstandingEngine = ScreenUnderstandingEngine(
-        context = application,
-        providerRouter = providerRouter
-    )
-    private val deviceAutomationBridge = AndroidDeviceAutomationBridge(
-        context = application,
-        screenEngine = screenUnderstandingEngine,
-        notificationPolicy = notificationPolicy
-    )
+    private val notificationPolicy = runtime.notificationPolicy
+    private val awarenessPolicy = runtime.awarenessPolicy
+    private val knowledgeCaptureEngine = runtime.knowledgeCaptureEngine
+    private val overlayController = runtime.overlayController
+    private val agentOrchestrator = runtime.agentOrchestrator
+    private val agentEngine = runtime.agentEngine
+    private val voiceCoordinator = runtime.voiceCoordinator
+    private val voiceDiagnosticsStore = runtime.voiceDiagnosticsStore
 
     private var declinedOptionalPermissions: Set<String> = emptySet()
-
-    private val overlayController = JarvisOverlayController(
-        context = application,
-        onPauseOrResumeRun = { runId -> pauseOrResumeRun(runId) },
-        onCancelRun = { runId -> cancelRun(runId) }
-    )
-
-    private val toolSandbox = ToolSandbox(
-        webResearch = webResearchEngine,
-        approvalGate = approvalGate,
-        workspaceBridge = workspaceBridge,
-        deviceBridge = deviceAutomationBridge
-    )
-
-    private val agentOrchestrator = AgentOrchestrator(
-        agentRegistry = agentRegistry,
-        providerRouter = providerRouter,
-        toolSandbox = toolSandbox,
-        approvalGate = approvalGate,
-        onHistoryRecorded = { entry ->
-            viewModelScope.launch(Dispatchers.IO) {
-                persistenceRepo.recordExecutionHistory(entry)
-            }
-        },
-        onRunFinishedNotice = { finishedRun ->
-            postAgentCompletionToActiveChat(finishedRun)
-        },
-        onCaptureKnowledge = { doneRun ->
-            val summary = doneRun.outputSummary.orEmpty()
-            if (summary.length >= 40) {
-                knowledgeCaptureEngine.captureStructuredFinding(
-                    title = doneRun.taskTitle,
-                    summary = summary.take(1_200),
-                    topic = AutomaticKnowledgeCaptureEngine.inferTopicFromText("${doneRun.taskTitle} $summary"),
-                    sourceType = KnowledgeSourceType.WEB_ARTICLE,
-                    sourceApp = doneRun.agentName,
-                    linkedTaskId = doneRun.id,
-                    linkedTaskTitle = doneRun.taskTitle,
-                    verificationStatus = VerificationStatus.VERIFIED_SOURCE,
-                    confidenceScore = 0.8f,
-                    alsoSyncToNotes = false
-                )
-            }
-        }
-    )
-
-    private val chatToolExecutor = ChatToolExecutor(
-        deepResearchEngine = deepResearchEngine,
-        webResearch = webResearchEngine,
-        workspaceBridge = workspaceBridge,
-        deviceBridge = deviceAutomationBridge,
-        approvalGate = approvalGate,
-        agentRegistry = agentRegistry,
-        agentOrchestrator = agentOrchestrator,
-        imageGenClient = imageGenClient,
-        onApprovalStateChanged = { req ->
-            _uiState.update { it.copy(pendingApproval = req) }
-        }
-    )
-
-    private val conversationEngine = ConversationEngine(
-        router = providerRouter,
-        deepResearchEngine = deepResearchEngine,
-        chatToolExecutor = chatToolExecutor,
-        capabilitySnapshotProvider = { buildCapabilitySnapshot() }
-    )
-
     private var activeTurnJob: Job? = null
 
-    private val voiceCoordinator = VoiceSessionCoordinator(
-        context = application,
-        onUserUtterance = { spokenText ->
-            submitUserTurn(rawInput = spokenText, viaVoice = true)
-        },
-        onStatusNotice = { notice ->
-            _uiState.update { it.copy(statusNotice = notice) }
-        },
-        onBargeInRequested = {
-            activeTurnJob?.cancel()
-            activeTurnJob = null
-        },
-        onServiceStoppedExternally = {
-            val next = voiceProviderRepository.updateVoiceSettings { it.copy(handsFreeEnabled = false) }
-            _uiState.update { state ->
-                state.copy(voiceSettings = next)
-            }
-        },
-        voiceProviderManager = voiceProviderManager,
-        onRealtimeUserTranscript = { spoken ->
-            val conv = _uiState.value.activeConversation ?: return@VoiceSessionCoordinator
-            val clean = SecretRedactor.redact(spoken.trim())
-            if (clean.isNotEmpty()) {
-                val msg = ChatMessage(sender = MessageSender.USER, content = clean, viaVoice = true)
-                appendMessagesToConversation(conv.id, conv.title, listOf(msg))
-            }
-        },
-        onRealtimeAssistantReply = { reply, providerName ->
-            val conv = _uiState.value.activeConversation ?: return@VoiceSessionCoordinator
-            val clean = SecretRedactor.redact(reply.trim())
-            if (clean.isNotEmpty()) {
-                val msg = ChatMessage(
-                    sender = MessageSender.ASSISTANT,
-                    content = clean,
-                    viaVoice = true,
-                    providerUsed = providerName
-                )
-                appendMessagesToConversation(conv.id, conv.title, listOf(msg))
-            }
-        },
-        systemInstructionsProvider = {
-            val snap = buildCapabilitySnapshot()
-            val memories = persistenceRepo.retrieveRelevantMemories("voice", _uiState.value.memories)
-            JarvisSystemProfile.buildDynamicSystemPrompt(
-                snapshot = snap,
-                memories = memories,
-                viaVoice = true,
-                liveVisionMode = _uiState.value.activeModal == ActiveModal.LIVE_VISION_VOICE
-            )
-        },
-        isNetworkOnline = { networkMonitor.isOnline() }
-    )
+    // Runtime voice, agent, and workspace engines live in Application-scoped JarvisRuntimeContainer
 
     private val _uiState = MutableStateFlow(initialState())
     val uiState: StateFlow<JarvisUiState> = _uiState.asStateFlow()
@@ -480,11 +110,9 @@ class JarvisMainViewModel(application: Application) : AndroidViewModel(applicati
     init {
         refreshPermissions()
         hydratePersistentData()
-        networkMonitor.registerReconnectionListener { online ->
-            _uiState.update { it.copy(isOnline = online) }
-            if (online) {
-                taskScheduler.enqueueUniqueSweepWorker()
-                taskCoordinator.triggerImmediateSweep()
+        viewModelScope.launch {
+            runtime.isOnline.collect { online ->
+                _uiState.update { it.copy(isOnline = online) }
             }
         }
 
@@ -527,8 +155,19 @@ class JarvisMainViewModel(application: Application) : AndroidViewModel(applicati
             }
         }
         viewModelScope.launch {
-            overlayController.state.collect {
+            overlayController.state.collect { overlayState ->
+                _uiState.update { it.copy(overlayReducedMotion = overlayState.reducedMotionEnabled) }
                 refreshPermissions()
+            }
+        }
+        viewModelScope.launch {
+            providerRouter.recentDiagnostics.collect { diagnostics ->
+                _uiState.update { it.copy(recentRoutingDiagnostics = diagnostics) }
+            }
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            persistenceRepo.resumableAgentCheckpointsFlow.collect { checkpoints ->
+                _uiState.update { it.copy(resumableAgentCheckpoints = checkpoints) }
             }
         }
         viewModelScope.launch {
@@ -559,7 +198,56 @@ class JarvisMainViewModel(application: Application) : AndroidViewModel(applicati
         viewModelScope.launch {
             voiceProviderRepository.voiceSettings.collect { savedVoiceSettings ->
                 _uiState.update { it.copy(voiceSettings = savedVoiceSettings) }
-                voiceCoordinator.updateSettings(savedVoiceSettings)
+            }
+        }
+        viewModelScope.launch {
+            voiceDiagnosticsStore.snapshot.collect { diag ->
+                _uiState.update { it.copy(voiceDiagnostics = diag) }
+            }
+        }
+        viewModelScope.launch {
+            runtime.statusNotice.collect { notice ->
+                if (notice != null) {
+                    _uiState.update { it.copy(statusNotice = notice) }
+                }
+            }
+        }
+        viewModelScope.launch {
+            runtime.activeResearchSummary.collect { summary ->
+                _uiState.update { it.copy(activeResearchSummary = summary) }
+            }
+        }
+        viewModelScope.launch {
+            runtime.activeImageGenPrompt.collect { prompt ->
+                _uiState.update { it.copy(activeImageGenPrompt = prompt) }
+            }
+        }
+        viewModelScope.launch {
+            runtime.pendingReminderConfirmation.collect { pending ->
+                if (pending != null) {
+                    _uiState.update { it.copy(pendingReminderConfirmation = pending) }
+                }
+            }
+        }
+        viewModelScope.launch {
+            runtime.agentDashboardExpandRequests.collect { reqCount ->
+                if (reqCount > 0) {
+                    _uiState.update { it.copy(agentDashboardExpanded = true) }
+                }
+            }
+        }
+        viewModelScope.launch {
+            runtime.backgroundAudioLevel.collect { bgLvl ->
+                if (_uiState.value.phase == AssistantPhase.IDLE) {
+                    _uiState.update { it.copy(audioLevel = bgLvl) }
+                }
+            }
+        }
+        viewModelScope.launch {
+            runtime.streamingDrafts.collect { drafts ->
+                if (drafts.isNotEmpty()) {
+                    _uiState.update { applyStreamingDrafts(it, drafts) }
+                }
             }
         }
         viewModelScope.launch {
@@ -596,23 +284,6 @@ class JarvisMainViewModel(application: Application) : AndroidViewModel(applicati
                     delay(1_000L)
                 } else {
                     delay(3_000L)
-                }
-            }
-        }
-        viewModelScope.launch(Dispatchers.IO) {
-            AccessibilityBridge.observationEvents.collect { event ->
-                if (awarenessPolicy.isPackageAuthorized(event.packageName, getApplication<Application>().packageName)) {
-                    knowledgeCaptureEngine.captureFromScreenObservation(event)
-                }
-            }
-        }
-        viewModelScope.launch(Dispatchers.IO) {
-            NotificationBridge.recentItems.collect { items ->
-                if (notificationPolicy.isReaderEnabled()) {
-                    val ownPkg = getApplication<Application>().packageName
-                    items.take(4).forEach { notif ->
-                        whatsAppAwarenessEngine.processNotification(notif, ownPackageName = ownPkg)
-                    }
                 }
             }
         }
@@ -667,9 +338,14 @@ class JarvisMainViewModel(application: Application) : AndroidViewModel(applicati
                 if (savedConvs.isNotEmpty()) {
                     _uiState.update { state ->
                         val activeExists = savedConvs.any { it.id == state.activeConversationId }
-                        state.copy(
-                            conversations = savedConvs,
-                            activeConversationId = if (activeExists) state.activeConversationId else savedConvs.first().id
+                        val resolvedActiveId = if (activeExists) state.activeConversationId else savedConvs.first().id
+                        runtime.setActiveConversationId(resolvedActiveId)
+                        applyStreamingDrafts(
+                            state.copy(
+                                conversations = savedConvs,
+                                activeConversationId = resolvedActiveId
+                            ),
+                            runtime.streamingDrafts.value
                         )
                     }
                 }
@@ -781,6 +457,7 @@ class JarvisMainViewModel(application: Application) : AndroidViewModel(applicati
             agents = agentRegistry.snapshot(),
             voiceSettings = voiceProviderRepository.snapshotSettings(),
             voiceProviders = voiceProviderRepository.snapshotProviders(),
+            voiceDiagnostics = voiceDiagnosticsStore.current(),
             permissions = PermissionStatusChecker.inspect(getApplication()),
             maxReelsPerSession = awarenessPolicy.maxReelsPerSession(),
             maxReelDurationMinutes = awarenessPolicy.maxReelDurationMinutes(),
@@ -792,18 +469,7 @@ class JarvisMainViewModel(application: Application) : AndroidViewModel(applicati
         )
     }
 
-    private fun buildCapabilitySnapshot(): JarvisCapabilitySnapshot {
-        val state = _uiState.value
-        return JarvisSystemProfile.buildCapabilitySnapshot(
-            providers = providerRepository.snapshot(),
-            agents = agentRegistry.snapshot(),
-            permissions = state.permissions,
-            searchProvidersSummary = searchSettings.currentSnapshot().activeSummary(),
-            activeTimersCount = state.activeTimersCount,
-            activeRemindersCount = state.reminders.count { !it.completed && !it.cancelled },
-            voicePipelineSummary = state.voicePipelineLabel
-        )
-    }
+    private fun buildCapabilitySnapshot(): JarvisCapabilitySnapshot = runtime.buildCapabilitySnapshot()
 
     fun refreshPermissions() {
         val snapshot = PermissionStatusChecker.inspect(
@@ -811,10 +477,22 @@ class JarvisMainViewModel(application: Application) : AndroidViewModel(applicati
             overlayFeatureEnabled = overlayController.state.value.featureEnabled,
             declinedOptionalIds = declinedOptionalPermissions
         )
-        _uiState.update { it.copy(permissions = snapshot) }
+        voiceDiagnosticsStore.refreshEnvironment(
+            offlineSpeechAvailable = runtime.wakeWordDetector.isOfflineRecognitionAvailable()
+        )
+        _uiState.update {
+            it.copy(
+                permissions = snapshot,
+                voiceDiagnostics = voiceDiagnosticsStore.current()
+            )
+        }
     }
 
     fun onAppForegrounded() {
+        runtime.uiForegrounded.set(true)
+        if (_uiState.value.pendingApproval == null) {
+            ReminderNotificationHelper.cancelPendingApprovalNotification(getApplication())
+        }
         viewModelScope.launch(Dispatchers.IO) {
             runCatching {
                 taskScheduler.sweepAndRescheduleAfterBootOrRestart(persistenceRepo)
@@ -832,6 +510,10 @@ class JarvisMainViewModel(application: Application) : AndroidViewModel(applicati
         }
     }
 
+    fun onAppBackgrounded() {
+        runtime.uiForegrounded.set(false)
+    }
+
     fun setOverlayEnabled(enabled: Boolean) {
         val ok = overlayController.setOverlayEnabled(enabled)
         if (enabled && !ok) {
@@ -840,6 +522,58 @@ class JarvisMainViewModel(application: Application) : AndroidViewModel(applicati
             }
         }
         refreshPermissions()
+    }
+
+    fun setOverlayReducedMotion(enabled: Boolean) {
+        overlayController.setReducedMotion(enabled)
+        _uiState.update { it.copy(overlayReducedMotion = enabled) }
+    }
+
+    fun setModelSelectionPolicy(
+        selectionMode: SelectionMode = _uiState.value.selectionMode,
+        costPolicy: ModelCostPolicy = _uiState.value.modelCostPolicy,
+        privacyLevel: PrivacyLevel = _uiState.value.privacyLevel,
+        preferredProviderId: String? = _uiState.value.preferredProviderId
+    ) {
+        val effectivePreferred = if (selectionMode == SelectionMode.PREFERRED_PROVIDER) {
+            preferredProviderId ?: _uiState.value.providers.firstOrNull { it.enabled && it.keys.any { k -> k.enabled } }?.id
+        } else {
+            preferredProviderId
+        }
+        providerRouter.updateDefaultSelectionPolicy(
+            ModelSelectionPolicy(
+                mode = selectionMode,
+                preferredProviderId = effectivePreferred,
+                costPolicy = costPolicy,
+                privacyPolicy = privacyLevel
+            )
+        )
+        _uiState.update {
+            it.copy(
+                selectionMode = selectionMode,
+                modelCostPolicy = costPolicy,
+                privacyLevel = privacyLevel,
+                preferredProviderId = effectivePreferred,
+                statusNotice = "Updated routing policy: ${selectionMode.label} • ${costPolicy.label} • ${privacyLevel.label}"
+            )
+        }
+    }
+
+    fun resumeAgentCheckpoint(taskId: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val res = agentEngine.resumeCheckpoint(taskId) { progress ->
+                _uiState.update { it.copy(statusNotice = progress) }
+            }
+            _uiState.update {
+                it.copy(statusNotice = "Resumed agent task (${res.status.label}): ${res.summary.take(120)}")
+            }
+        }
+    }
+
+    fun dismissAgentCheckpoint(taskId: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            persistenceRepo.deleteAgentCheckpoint(taskId)
+        }
     }
 
     fun setNotificationReaderEnabled(enabled: Boolean) {
@@ -977,11 +711,13 @@ class JarvisMainViewModel(application: Application) : AndroidViewModel(applicati
 
     fun declineOptionalPermission(item: PermissionItemId) {
         declinedOptionalPermissions = PermissionCatalog.declineOptional(declinedOptionalPermissions, item)
+        runtime.setDeclinedOptionalPermissions(declinedOptionalPermissions)
         refreshPermissions()
     }
 
     fun clearDeclinedOptionalPermission(item: PermissionItemId) {
         declinedOptionalPermissions = PermissionCatalog.clearDeclined(declinedOptionalPermissions, item)
+        runtime.setDeclinedOptionalPermissions(declinedOptionalPermissions)
         refreshPermissions()
     }
 
@@ -990,6 +726,7 @@ class JarvisMainViewModel(application: Application) : AndroidViewModel(applicati
     }
 
     fun reopenOnboarding() {
+        runtime.setUiActiveModalHint(ActiveModal.NONE)
         _uiState.update {
             it.copy(
                 showOnboarding = true,
@@ -1007,6 +744,7 @@ class JarvisMainViewModel(application: Application) : AndroidViewModel(applicati
         if (modal == ActiveModal.SETTINGS_API || modal == ActiveModal.PERMISSION_WIZARD) {
             refreshPermissions()
         }
+        runtime.setUiActiveModalHint(modal)
         _uiState.update { current ->
             if (current.activeModal == modal) return@update current
             val nextStack = if (current.activeModal == ActiveModal.NONE) {
@@ -1025,9 +763,11 @@ class JarvisMainViewModel(application: Application) : AndroidViewModel(applicati
     fun navigateBackInApp() {
         _uiState.update { current ->
             if (current.navigationStack.isEmpty()) {
+                runtime.setUiActiveModalHint(ActiveModal.NONE)
                 current.copy(activeModal = ActiveModal.NONE, navigationStack = emptyList())
             } else {
                 val previous = current.navigationStack.last()
+                runtime.setUiActiveModalHint(previous)
                 current.copy(
                     activeModal = previous,
                     navigationStack = current.navigationStack.dropLast(1)
@@ -1037,6 +777,7 @@ class JarvisMainViewModel(application: Application) : AndroidViewModel(applicati
     }
 
     fun closeModal() {
+        runtime.setUiActiveModalHint(ActiveModal.NONE)
         _uiState.update { it.copy(activeModal = ActiveModal.NONE, navigationStack = emptyList()) }
     }
 
@@ -1146,291 +887,27 @@ class JarvisMainViewModel(application: Application) : AndroidViewModel(applicati
         explicitAttachments: List<ChatAttachment> = emptyList(),
         liveFrameOverride: String? = null
     ) {
-        val trimmed = SecretRedactor.redact(rawInput.trim())
-        if (trimmed.isEmpty()) return
-
-        val stateSnapshot = _uiState.value
-        val activeConv = stateSnapshot.activeConversation ?: return
-        val liveModalActive = stateSnapshot.activeModal == ActiveModal.LIVE_VISION_VOICE
-        val activeLiveFrame = liveFrameOverride ?: if (liveModalActive) latestLiveCameraFrame.get() else null
-        val liveVisionMode = liveModalActive || !liveFrameOverride.isNullOrBlank()
-
-        val userMsg = ChatMessage(
-            sender = MessageSender.USER,
-            content = trimmed,
+        _uiState.value.activeConversation?.id?.let { runtime.setActiveConversationId(it) }
+        runtime.submitUserTurn(
+            rawInput = rawInput,
             viaVoice = viaVoice,
-            attachments = explicitAttachments
+            explicitAttachments = explicitAttachments,
+            liveFrameOverride = liveFrameOverride
         )
-
-        val updatedTitle = if (activeConv.messages.none { it.sender == MessageSender.USER }) {
-            trimmed.take(36)
-        } else {
-            activeConv.title
-        }
-
-        // Direct natural-language reminder command handling (skip if attachments are included)
-        if (explicitAttachments.isEmpty() && !liveVisionMode && NaturalLanguageReminderParser.isLikelyReminderCommand(trimmed)) {
-            handleNaturalLanguageReminderTurn(
-                rawCommand = trimmed,
-                conversationId = activeConv.id,
-                conversationTitle = updatedTitle,
-                userMsg = userMsg,
-                viaVoice = viaVoice
-            )
-            return
-        }
-
-        // Autonomous multi-task / scheduled IST workflow planning
-        if (explicitAttachments.isEmpty() && !liveVisionMode && TaskPlanningEngine.isLikelyAutonomousTaskPlanCommand(trimmed)) {
-            handleAutonomousTaskPlanningTurn(
-                rawCommand = trimmed,
-                conversationId = activeConv.id,
-                conversationTitle = updatedTitle,
-                userMsg = userMsg,
-                viaVoice = viaVoice
-            )
-            return
-        }
-
-        // Explicit user memory command ("Remember that ...") guarded against secrets
-        if (explicitAttachments.isEmpty() && trimmed.lowercase().startsWith("remember that ")) {
-            val memoryFact = trimmed.substringAfter("that ").trim()
-            viewModelScope.launch {
-                val res = withContext(Dispatchers.IO) {
-                    persistenceRepo.saveOrUpdateMemory(
-                        existingId = null,
-                        category = MemoryCategory.USER_MEMORY.label,
-                        content = memoryFact,
-                        canonicalCategory = MemoryCategory.USER_MEMORY,
-                        source = "command"
-                    )
-                }
-                val replyText = res.fold(
-                    onSuccess = { "Saved to User Memory: \"${it.content}\"." },
-                    onFailure = { err -> err.message ?: "Refused to save credential in memory." }
-                )
-                val assistantMsg = ChatMessage(
-                    sender = MessageSender.ASSISTANT,
-                    content = replyText,
-                    viaVoice = viaVoice
-                )
-                appendMessagesToConversation(activeConv.id, updatedTitle, listOf(userMsg, assistantMsg))
-                if (viaVoice) {
-                    voiceCoordinator.speakReply(replyText, wasVoiceTurn = true)
-                }
-            }
-            return
-        }
-
-        if (!stateSnapshot.hasConfiguredProvider) {
-            val noProviderMsg = ChatMessage(
-                sender = MessageSender.SYSTEM,
-                content = "No enabled AI provider key is configured. Open Settings -> AI & Routing to add an API key."
-            )
-            appendMessagesToConversation(activeConv.id, updatedTitle, listOf(userMsg, noProviderMsg))
-            if (viaVoice) {
-                voiceCoordinator.onTurnFailed(wasVoiceTurn = true)
-            }
-            return
-        }
-
-        // Only route to async agent panel when user explicitly commands a background workflow & has no media attached
-        val matchedAgent = if (explicitAttachments.isEmpty() && !liveVisionMode) {
-            agentRegistry.matchAgentForUserCommand(trimmed)
-        } else {
-            null
-        }
-        if (matchedAgent != null) {
-            val dispatch = agentOrchestrator.dispatchTask(matchedAgent.id, trimmed)
-            val replyText = dispatch.fold(
-                onSuccess = { run ->
-                    _uiState.update { it.copy(agentDashboardExpanded = true) }
-                    "Assigned to ${run.agentName} (${run.status.label}). Inspect progress in the Agent Activity panel while we continue chatting."
-                },
-                onFailure = { err ->
-                    err.message ?: "Could not dispatch task."
-                }
-            )
-            val ackMessage = ChatMessage(
-                sender = MessageSender.ASSISTANT,
-                content = replyText,
-                viaVoice = viaVoice
-            )
-            appendMessagesToConversation(activeConv.id, updatedTitle, listOf(userMsg, ackMessage))
-            if (viaVoice) {
-                voiceCoordinator.speakReply(replyText, wasVoiceTurn = true)
-            }
-            return
-        }
-
-        activeTurnJob?.cancel()
-
-        val assistantPlaceholderId = UUID.randomUUID().toString()
-        val streamingPlaceholder = ChatMessage(
-            id = assistantPlaceholderId,
-            sender = MessageSender.ASSISTANT,
-            content = "Thinking...",
-            viaVoice = viaVoice
-        )
-        appendMessagesToConversation(activeConv.id, updatedTitle, listOf(userMsg, streamingPlaceholder))
-
-        val historySnapshot = (activeConv.messages + userMsg)
-        val relevantMemories = persistenceRepo.retrieveRelevantMemories(trimmed, stateSnapshot.memories)
-        voiceCoordinator.markThinking()
-
-        activeTurnJob = viewModelScope.launch {
-            try {
-                val frameBase64List = withContext(Dispatchers.IO) {
-                    val mediaFrames = if (explicitAttachments.isNotEmpty()) {
-                        mediaProcessor.loadBase64FramesFromAttachments(explicitAttachments)
-                    } else {
-                        emptyList()
-                    }
-                    if (!activeLiveFrame.isNullOrBlank()) mediaFrames + activeLiveFrame else mediaFrames
-                }
-
-                when (
-                    val result = conversationEngine.generateReply(
-                        history = historySnapshot,
-                        memories = relevantMemories,
-                        viaVoice = viaVoice,
-                        liveVisionMode = liveVisionMode,
-                        currentAttachmentBase64List = frameBase64List,
-                        onPartialText = { partial ->
-                            updateMessageContent(
-                                conversationId = activeConv.id,
-                                messageId = assistantPlaceholderId,
-                                newContent = partial.ifBlank { "..." },
-                                providerUsed = null,
-                                modelUsed = null,
-                                persist = false
-                            )
-                        },
-                        onResearchProgress = { summary ->
-                            _uiState.update { it.copy(activeResearchSummary = summary) }
-                        },
-                        onImageGenStatus = { prompt ->
-                            _uiState.update { it.copy(activeImageGenPrompt = prompt) }
-                        }
-                    )
-                ) {
-                    is ConversationEngine.TurnResult.Completed -> {
-                        _uiState.update {
-                            it.copy(
-                                activeResearchSummary = null,
-                                activeImageGenPrompt = null
-                            )
-                        }
-                        updateMessageContent(
-                            conversationId = activeConv.id,
-                            messageId = assistantPlaceholderId,
-                            newContent = result.text,
-                            providerUsed = result.providerName,
-                            modelUsed = result.modelId,
-                            generatedImages = result.generatedImages,
-                            researchActivity = result.researchActivity,
-                            citations = result.citations,
-                            persist = true
-                        )
-                        viewModelScope.launch(Dispatchers.IO) {
-                            persistenceRepo.captureAutoMemoryFromTurn(trimmed, result.text)
-                        }
-                        if (result.fallbackNotes.isNotEmpty()) {
-                            _uiState.update {
-                                it.copy(statusNotice = result.fallbackNotes.last())
-                            }
-                        }
-                        voiceCoordinator.speakReply(result.text, wasVoiceTurn = viaVoice)
-                    }
-
-                    is ConversationEngine.TurnResult.Failed -> {
-                        _uiState.update {
-                            it.copy(
-                                activeResearchSummary = null,
-                                activeImageGenPrompt = null
-                            )
-                        }
-                        updateMessageContent(
-                            conversationId = activeConv.id,
-                            messageId = assistantPlaceholderId,
-                            newContent = result.errorMessage,
-                            providerUsed = null,
-                            modelUsed = null,
-                            forceSender = MessageSender.SYSTEM,
-                            persist = true
-                        )
-                        voiceCoordinator.onTurnFailed(wasVoiceTurn = viaVoice)
-                    }
-                }
-            } catch (_: CancellationException) {
-                _uiState.update {
-                    it.copy(
-                        activeResearchSummary = null,
-                        activeImageGenPrompt = null
-                    )
-                }
-                updateMessageContent(
-                    conversationId = activeConv.id,
-                    messageId = assistantPlaceholderId,
-                    newContent = "[Interrupted]",
-                    providerUsed = null,
-                    modelUsed = null,
-                    forceSender = MessageSender.SYSTEM,
-                    persist = true
-                )
-            }
-        }
     }
 
-    private fun handleNaturalLanguageReminderTurn(
-        rawCommand: String,
-        conversationId: String,
-        conversationTitle: String,
-        userMsg: ChatMessage,
-        viaVoice: Boolean
-    ) {
-        when (val parsed = NaturalLanguageReminderParser.parse(rawCommand)) {
-            is ReminderParseOutcome.Failed -> {
-                val msg = ChatMessage(
-                    sender = MessageSender.ASSISTANT,
-                    content = parsed.reason,
-                    viaVoice = viaVoice,
-                    providerUsed = "Reminder Parser"
-                )
-                appendMessagesToConversation(conversationId, conversationTitle, listOf(userMsg, msg))
-                if (viaVoice) voiceCoordinator.speakReply(parsed.reason, wasVoiceTurn = true)
-            }
-
-            is ReminderParseOutcome.Parsed -> {
-                val schedule = parsed.schedule
-                if (schedule.isAmbiguous) {
-                    _uiState.update { it.copy(pendingReminderConfirmation = schedule) }
-                    val reply = "Interpreted reminder '${schedule.title}' for ${schedule.formattedDateTime}. " +
-                        "${schedule.ambiguityReason} Please confirm or adjust the time before I schedule it."
-                    val msg = ChatMessage(
-                        sender = MessageSender.ASSISTANT,
-                        content = reply,
-                        viaVoice = viaVoice,
-                        providerUsed = "Reminder Parser"
-                    )
-                    appendMessagesToConversation(conversationId, conversationTitle, listOf(userMsg, msg))
-                    if (viaVoice) voiceCoordinator.speakReply(reply, wasVoiceTurn = true)
-                } else {
-                    viewModelScope.launch {
-                        val outcome = commitParsedReminder(schedule)
-                        val reply = "Reminder scheduled: '${schedule.title}' on ${schedule.formattedDateTime}. ${outcome.userNotice}"
-                        val msg = ChatMessage(
-                            sender = MessageSender.ASSISTANT,
-                            content = reply,
-                            viaVoice = viaVoice,
-                            providerUsed = "Reminder Scheduler"
-                        )
-                        appendMessagesToConversation(conversationId, conversationTitle, listOf(userMsg, msg))
-                        if (viaVoice) voiceCoordinator.speakReply(reply, wasVoiceTurn = true)
-                    }
+    private fun applyStreamingDrafts(state: JarvisUiState, drafts: Map<String, String>): JarvisUiState {
+        if (drafts.isEmpty()) return state
+        val updatedConvs = state.conversations.map { conv ->
+            val hasDraft = conv.messages.any { it.id in drafts }
+            if (!hasDraft) conv else conv.copy(
+                messages = conv.messages.map { msg ->
+                    val draftText = drafts[msg.id]
+                    if (draftText != null) msg.copy(content = draftText) else msg
                 }
-            }
+            )
         }
+        return state.copy(conversations = updatedConvs)
     }
 
     fun scheduleNaturalReminderFromUi(command: String, explicitTitle: String? = null) {
@@ -1450,65 +927,6 @@ class JarvisMainViewModel(application: Application) : AndroidViewModel(applicati
                         }
                     }
                 }
-            }
-        }
-    }
-
-    private fun handleAutonomousTaskPlanningTurn(
-        rawCommand: String,
-        conversationId: String,
-        conversationTitle: String,
-        userMsg: ChatMessage,
-        viaVoice: Boolean
-    ) {
-        val outcome = TaskPlanningEngine.planFromNaturalLanguage(
-            input = rawCommand,
-            registry = agentRegistry
-        )
-        viewModelScope.launch {
-            val savedTasks = mutableListOf<ScheduledTask>()
-            if (outcome.tasks.isNotEmpty()) {
-                withContext(Dispatchers.IO) {
-                    val now = System.currentTimeMillis()
-                    for (task in outcome.tasks) {
-                        val duplicate = persistenceRepo.findActiveDuplicateScheduledTask(task.goalPrompt)
-                        if (duplicate != null) {
-                            savedTasks += duplicate
-                        } else {
-                            persistenceRepo.upsertScheduledTask(task)
-                            taskScheduler.scheduleTask(task, now)
-                            if (task.scheduledStartMs <= now + 5_000L) {
-                                taskScheduler.enqueueUniqueSweepWorker(task.id)
-                            }
-                            savedTasks += task
-                        }
-                    }
-                }
-                taskCoordinator.triggerImmediateSweep()
-            }
-            val replyText = if (savedTasks.isNotEmpty()) {
-                outcome.summaryForUser
-            } else if (outcome.blockedReasons.isNotEmpty()) {
-                outcome.blockedReasons.joinToString("\n")
-            } else {
-                "Could not identify actionable scheduled tasks in that request. Open Schedule Planner to create or edit tasks directly."
-            }
-            val msg = ChatMessage(
-                sender = MessageSender.ASSISTANT,
-                content = replyText,
-                viaVoice = viaVoice,
-                providerUsed = "Task Planner (IST)"
-            )
-            appendMessagesToConversation(conversationId, conversationTitle, listOf(userMsg, msg))
-            if (savedTasks.isNotEmpty()) {
-                _uiState.update {
-                    it.copy(
-                        statusNotice = "Scheduled ${savedTasks.size} persistent task(s) in IST. Safe to switch apps or close UI."
-                    )
-                }
-            }
-            if (viaVoice) {
-                voiceCoordinator.speakReply(replyText, wasVoiceTurn = true)
             }
         }
     }
@@ -1737,6 +1155,7 @@ class JarvisMainViewModel(application: Application) : AndroidViewModel(applicati
 
     fun confirmPendingReminder(overrideTitle: String? = null, overrideHour24: Int? = null, overrideMinute: Int? = null) {
         val pending = _uiState.value.pendingReminderConfirmation ?: return
+        runtime.clearPendingReminderConfirmation()
         _uiState.update { it.copy(pendingReminderConfirmation = null) }
 
         val zone = IstTime.resolveZone(pending.timezoneId)
@@ -1773,6 +1192,7 @@ class JarvisMainViewModel(application: Application) : AndroidViewModel(applicati
     }
 
     fun dismissPendingReminder() {
+        runtime.clearPendingReminderConfirmation()
         _uiState.update {
             it.copy(
                 pendingReminderConfirmation = null,
@@ -1829,69 +1249,6 @@ class JarvisMainViewModel(application: Application) : AndroidViewModel(applicati
         }
     }
 
-    private fun updateMessageContent(
-        conversationId: String,
-        messageId: String,
-        newContent: String,
-        providerUsed: String?,
-        modelUsed: String?,
-        forceSender: MessageSender? = null,
-        generatedImages: List<GeneratedImageArtifact> = emptyList(),
-        researchActivity: ResearchActivitySummary? = null,
-        citations: List<SourceCitation> = emptyList(),
-        persist: Boolean
-    ) {
-        var resolvedSender = forceSender ?: MessageSender.ASSISTANT
-        var resolvedProvider = providerUsed
-        var resolvedModel = modelUsed
-
-        _uiState.update { current ->
-            val updatedConversations = current.conversations.map { conv ->
-                if (conv.id == conversationId) {
-                    conv.copy(
-                        messages = conv.messages.map { msg ->
-                            if (msg.id == messageId) {
-                                resolvedSender = forceSender ?: msg.sender
-                                resolvedProvider = providerUsed ?: msg.providerUsed
-                                resolvedModel = modelUsed ?: msg.modelUsed
-                                msg.copy(
-                                    sender = resolvedSender,
-                                    content = newContent,
-                                    providerUsed = resolvedProvider,
-                                    modelUsed = resolvedModel,
-                                    generatedImages = if (generatedImages.isNotEmpty()) generatedImages else msg.generatedImages,
-                                    researchActivity = researchActivity ?: msg.researchActivity,
-                                    citations = if (citations.isNotEmpty()) citations else msg.citations
-                                )
-                            } else {
-                                msg
-                            }
-                        },
-                        updatedAtMs = System.currentTimeMillis()
-                    )
-                } else {
-                    conv
-                }
-            }
-            current.copy(conversations = updatedConversations)
-        }
-
-        if (persist) {
-            viewModelScope.launch(Dispatchers.IO) {
-                persistenceRepo.updateMessage(
-                    messageId = messageId,
-                    sender = resolvedSender,
-                    content = newContent,
-                    providerUsed = resolvedProvider,
-                    modelUsed = resolvedModel,
-                    generatedImages = generatedImages,
-                    researchActivity = researchActivity,
-                    citations = citations
-                )
-            }
-        }
-    }
-
     fun startNewConversation() {
         val conv = ChatConversation(
             title = "New Session",
@@ -1902,6 +1259,7 @@ class JarvisMainViewModel(application: Application) : AndroidViewModel(applicati
                 )
             )
         )
+        runtime.setActiveConversationId(conv.id)
         _uiState.update { state ->
             state.copy(
                 conversations = listOf(conv) + state.conversations,
@@ -1915,6 +1273,7 @@ class JarvisMainViewModel(application: Application) : AndroidViewModel(applicati
     }
 
     fun selectConversation(conversationId: String) {
+        runtime.setActiveConversationId(conversationId)
         _uiState.update { state ->
             state.copy(
                 activeConversationId = conversationId,
@@ -1930,6 +1289,7 @@ class JarvisMainViewModel(application: Application) : AndroidViewModel(applicati
             if (remaining.isEmpty()) {
                 val fresh = createWelcomeConversation()
                 persistenceRepo.createConversation(fresh)
+                runtime.setActiveConversationId(fresh.id)
                 _uiState.update { state ->
                     state.copy(
                         conversations = listOf(fresh),
@@ -1948,10 +1308,12 @@ class JarvisMainViewModel(application: Application) : AndroidViewModel(applicati
     fun interruptCurrentTurn() {
         activeTurnJob?.cancel()
         activeTurnJob = null
+        runtime.cancelActiveTurn()
         voiceCoordinator.interruptCurrentTurn()
     }
 
     fun clearStatusNotice() {
+        runtime.emitStatusNotice(null)
         _uiState.update { it.copy(statusNotice = null) }
     }
 
@@ -1971,7 +1333,11 @@ class JarvisMainViewModel(application: Application) : AndroidViewModel(applicati
         apiKeyInput: String?,
         apiKeyLabel: String = "Primary Key",
         omniRouteFallback: Boolean = true,
-        imageGenerationModel: String = ""
+        imageGenerationModel: String = "",
+        privacyLevel: PrivacyLevel = PrivacyLevel.STANDARD,
+        costTier: ModelCostTier = ModelCostTier.BALANCED,
+        supportsJsonMode: Boolean = true,
+        isTrustedPrivate: Boolean = (kind == ProviderKind.OMNIROUTE || kind == ProviderKind.CUSTOM_OPENAI)
     ) {
         providerRepository.saveProvider(
             existingId = existingId,
@@ -1987,7 +1353,11 @@ class JarvisMainViewModel(application: Application) : AndroidViewModel(applicati
             priority = priority,
             apiKeyInput = apiKeyInput,
             apiKeyLabel = apiKeyLabel,
-            omniRouteFallback = omniRouteFallback
+            omniRouteFallback = omniRouteFallback,
+            privacyLevel = privacyLevel,
+            costTier = costTier,
+            supportsJsonMode = supportsJsonMode,
+            isTrustedPrivate = isTrustedPrivate
         )
         _uiState.update { it.copy(showOnboarding = false) }
     }
@@ -2133,23 +1503,6 @@ class JarvisMainViewModel(application: Application) : AndroidViewModel(applicati
         if (decision == ApprovalDecision.CANCELLED && pending.runId != null) {
             agentOrchestrator.cancel(pending.runId)
         }
-    }
-
-    private fun postAgentCompletionToActiveChat(run: AgentRun) {
-        val conv = _uiState.value.activeConversation ?: return
-        val content = when (run.status) {
-            AgentRunStatus.COMPLETED ->
-                "[${run.agentName} Completed — ${run.taskTitle}]\n${run.outputSummary.orEmpty()}"
-            AgentRunStatus.FAILED ->
-                "[${run.agentName} Failed — ${run.taskTitle}]\n${run.errorMessage ?: "Task failed."}"
-            else -> return
-        }
-        val msg = ChatMessage(
-            sender = MessageSender.ASSISTANT,
-            content = content,
-            providerUsed = run.agentName
-        )
-        appendMessagesToConversation(conv.id, conv.title, listOf(msg))
     }
 
     // ---- Memory, Timers, Images, Notes & Reminders CRUD (Room-Backed)
@@ -2501,7 +1854,7 @@ class JarvisMainViewModel(application: Application) : AndroidViewModel(applicati
         voiceCoordinator.stopRealtimeVoiceSession()
     }
 
-    // ---- Voice Settings
+    // ---- Voice Settings, Background Assistant & Unlock Greeting
 
     fun updateVoiceSettings(
         handsFree: Boolean? = null,
@@ -2517,11 +1870,27 @@ class JarvisMainViewModel(application: Application) : AndroidViewModel(applicati
         languageTag: String? = null,
         audioQuality: VoiceAudioQuality? = null,
         autoFallbackEnabled: Boolean? = null,
-        androidNativeFallbackEnabled: Boolean? = null
+        androidNativeFallbackEnabled: Boolean? = null,
+        backgroundAssistantEnabled: Boolean? = null,
+        wakeWordEnabled: Boolean? = null,
+        unlockGreetingEnabled: Boolean? = null,
+        unlockGreetingText: String? = null,
+        unlockGreetingCooldownMinutes: Int? = null
     ) {
         val nextSettings = voiceProviderRepository.updateVoiceSettings { cur ->
+            val nextBg = when {
+                backgroundAssistantEnabled != null -> backgroundAssistantEnabled
+                handsFree != null -> handsFree
+                else -> cur.backgroundAssistantEnabled
+            }
+            val nextHandsFree = when {
+                handsFree != null -> handsFree
+                backgroundAssistantEnabled != null -> backgroundAssistantEnabled
+                else -> cur.handsFreeEnabled
+            }
+            val nextWake = wakeWordEnabled ?: if (nextBg && !cur.wakeWordEnabled && (handsFree == true || backgroundAssistantEnabled == true)) true else cur.wakeWordEnabled
             cur.copy(
-                handsFreeEnabled = handsFree ?: cur.handsFreeEnabled,
+                handsFreeEnabled = nextHandsFree,
                 wakePhrase = wakePhrase ?: cur.wakePhrase,
                 bargeInEnabled = bargeIn ?: cur.bargeInEnabled,
                 autoListenAfterReply = autoListen ?: cur.autoListenAfterReply,
@@ -2534,19 +1903,92 @@ class JarvisMainViewModel(application: Application) : AndroidViewModel(applicati
                 languageTag = languageTag ?: cur.languageTag,
                 audioQuality = audioQuality ?: cur.audioQuality,
                 autoFallbackEnabled = autoFallbackEnabled ?: cur.autoFallbackEnabled,
-                androidNativeFallbackEnabled = androidNativeFallbackEnabled ?: cur.androidNativeFallbackEnabled
+                androidNativeFallbackEnabled = androidNativeFallbackEnabled ?: cur.androidNativeFallbackEnabled,
+                backgroundAssistantEnabled = nextBg,
+                wakeWordEnabled = nextWake,
+                unlockGreetingEnabled = unlockGreetingEnabled ?: cur.unlockGreetingEnabled,
+                unlockGreetingText = unlockGreetingText ?: cur.unlockGreetingText,
+                unlockGreetingCooldownMinutes = unlockGreetingCooldownMinutes ?: cur.unlockGreetingCooldownMinutes
             )
         }
         _uiState.update { it.copy(voiceSettings = nextSettings) }
         voiceCoordinator.updateSettings(nextSettings)
+
+        // Synchronize wake-word detector dynamically if service is already running
+        if ((nextSettings.backgroundAssistantEnabled || nextSettings.handsFreeEnabled) &&
+            JarvisVoiceServiceBus.isRunning.value
+        ) {
+            if (nextSettings.wakeWordEnabled || nextSettings.handsFreeEnabled) {
+                if (!voiceDiagnosticsStore.isPausedByUser()) {
+                    runtime.wakeWordDetector.start()
+                }
+            } else {
+                runtime.wakeWordDetector.stop()
+            }
+        }
+        refreshPermissions()
+    }
+
+    fun startOrResumeBackgroundVoiceService() {
+        refreshPermissions()
+        val settings = voiceProviderRepository.snapshotSettings()
+        if (!_uiState.value.permissions.microphoneGranted) {
+            _uiState.update {
+                it.copy(statusNotice = "Grant Microphone permission first before starting Background Voice Assistant.")
+            }
+            return
+        }
+        val next = voiceProviderRepository.updateVoiceSettings {
+            it.copy(backgroundAssistantEnabled = true, handsFreeEnabled = true)
+        }
+        _uiState.update { it.copy(voiceSettings = next) }
+        val statusMsg = if (next.wakeWordEnabled || next.handsFreeEnabled) {
+            "Listening for \"${next.wakePhrase}\""
+        } else {
+            "Standby — tap Talk Now to speak"
+        }
+        val res = JarvisVoiceService.start(getApplication(), statusMsg)
+        res.onFailure { err ->
+            voiceDiagnosticsStore.updateServiceState(
+                BackgroundVoiceServiceState.BLOCKED,
+                pausedByUser = false,
+                diagnosticEvent = err.message ?: "Unable to start foreground voice service."
+            )
+            _uiState.update {
+                it.copy(statusNotice = "Could not start background voice service: ${err.message ?: "blocked by Android"}")
+            }
+        }
+        refreshPermissions()
+    }
+
+    fun pauseBackgroundVoiceService() {
+        JarvisVoiceService.pauseListening(getApplication())
+        refreshPermissions()
+    }
+
+    fun stopBackgroundVoiceService() {
+        val next = voiceProviderRepository.updateVoiceSettings {
+            it.copy(backgroundAssistantEnabled = false, handsFreeEnabled = false)
+        }
+        _uiState.update { it.copy(voiceSettings = next) }
+        JarvisVoiceService.stop(getApplication())
+        refreshPermissions()
+    }
+
+    fun refreshVoiceDiagnostics() {
+        refreshPermissions()
+    }
+
+    fun openBatteryOptimizationSettings() {
+        PermissionStatusChecker.openBatteryOptimizationSettings(getApplication())
     }
 
     override fun onCleared() {
         activeTurnJob?.cancel()
-        networkMonitor.unregister()
+        runtime.uiForegrounded.set(false)
+        // Do NOT kill JarvisVoiceService or shared voiceCoordinator on ViewModel clear
+        // when persistent Background Voice Assistant is active; only clean UI state safely.
         overlayController.hideAndDisable()
-        agentOrchestrator.release()
-        voiceCoordinator.release()
         super.onCleared()
     }
 }

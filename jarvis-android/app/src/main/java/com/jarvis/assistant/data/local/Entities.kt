@@ -4,6 +4,8 @@ import androidx.room.Entity
 import androidx.room.ForeignKey
 import androidx.room.Index
 import androidx.room.PrimaryKey
+import com.jarvis.assistant.domain.model.AgentRunStatus
+import com.jarvis.assistant.domain.model.AgentTaskCheckpoint
 import com.jarvis.assistant.domain.model.AutonomousTaskStatus
 import com.jarvis.assistant.domain.model.BrowserResearchHistoryEntry
 import com.jarvis.assistant.domain.model.CapturedKnowledgeItem
@@ -671,3 +673,67 @@ data class WhatsAppActionLogEntity(
         )
     }
 }
+
+@Entity(
+    tableName = "agent_task_checkpoints",
+    indices = [
+        Index(value = ["updatedAtMs"]),
+        Index(value = ["status"])
+    ]
+)
+data class AgentTaskCheckpointEntity(
+    @PrimaryKey val taskId: String,
+    val goal: String,
+    val planJson: String = "[]",
+    val completedStepsJson: String = "[]",
+    val currentStepIndex: Int = 0,
+    val lastScreenDigest: String = "",
+    val lastScreenStateVersion: Long = 0L,
+    val lastActionJson: String = "",
+    val lastActionOutcome: String = "",
+    val activeProviderName: String = "",
+    val activeModelId: String = "",
+    val pendingApprovalJson: String? = null,
+    val status: String = AgentRunStatus.RUNNING.name,
+    val sequenceCounter: Int = 0,
+    val updatedAtMs: Long = 0L
+) {
+    fun toDomain(): AgentTaskCheckpoint = AgentTaskCheckpoint(
+        taskId = taskId,
+        goal = goal,
+        planJson = planJson,
+        completedStepsJson = completedStepsJson,
+        currentStepIndex = currentStepIndex,
+        lastScreenDigest = lastScreenDigest,
+        lastScreenStateVersion = lastScreenStateVersion,
+        lastActionJson = lastActionJson,
+        lastActionOutcome = lastActionOutcome,
+        activeProviderName = activeProviderName,
+        activeModelId = activeModelId,
+        pendingApprovalJson = pendingApprovalJson,
+        status = runCatching { AgentRunStatus.valueOf(status) }.getOrDefault(AgentRunStatus.PAUSED),
+        sequenceCounter = sequenceCounter,
+        updatedAtMs = updatedAtMs
+    )
+
+    companion object {
+        fun fromDomain(checkpoint: AgentTaskCheckpoint): AgentTaskCheckpointEntity = AgentTaskCheckpointEntity(
+            taskId = checkpoint.taskId,
+            goal = checkpoint.goal,
+            planJson = checkpoint.planJson,
+            completedStepsJson = checkpoint.completedStepsJson,
+            currentStepIndex = checkpoint.currentStepIndex,
+            lastScreenDigest = checkpoint.lastScreenDigest,
+            lastScreenStateVersion = checkpoint.lastScreenStateVersion,
+            lastActionJson = checkpoint.lastActionJson,
+            lastActionOutcome = checkpoint.lastActionOutcome,
+            activeProviderName = checkpoint.activeProviderName,
+            activeModelId = checkpoint.activeModelId,
+            pendingApprovalJson = checkpoint.pendingApprovalJson,
+            status = checkpoint.status.name,
+            sequenceCounter = checkpoint.sequenceCounter,
+            updatedAtMs = checkpoint.updatedAtMs
+        )
+    }
+}
+

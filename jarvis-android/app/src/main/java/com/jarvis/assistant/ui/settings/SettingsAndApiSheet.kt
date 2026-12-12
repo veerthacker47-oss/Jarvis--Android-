@@ -56,9 +56,15 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
+import com.jarvis.assistant.ai.model.RoutingDiagnostics
+import com.jarvis.assistant.domain.model.AgentTaskCheckpoint
 import com.jarvis.assistant.domain.model.ModelCapability
+import com.jarvis.assistant.domain.model.ModelCostPolicy
+import com.jarvis.assistant.domain.model.ModelCostTier
+import com.jarvis.assistant.domain.model.PrivacyLevel
 import com.jarvis.assistant.domain.model.ProviderConfig
 import com.jarvis.assistant.domain.model.ProviderKind
+import com.jarvis.assistant.domain.model.SelectionMode
 import com.jarvis.assistant.ui.state.ActiveModal
 import com.jarvis.assistant.ui.state.JarvisMainViewModel
 import com.jarvis.assistant.ui.state.JarvisUiState
@@ -159,6 +165,17 @@ fun SettingsAndApiSheet(
                 tavilyConfigured = uiState.tavilyConfigured,
                 braveConfigured = uiState.braveConfigured,
                 searchModeSummary = uiState.searchModeSummary,
+                selectionMode = uiState.selectionMode,
+                modelCostPolicy = uiState.modelCostPolicy,
+                privacyLevel = uiState.privacyLevel,
+                preferredProviderId = uiState.preferredProviderId,
+                recentDiagnostics = uiState.recentRoutingDiagnostics,
+                resumableCheckpoints = uiState.resumableAgentCheckpoints,
+                onUpdateRoutingPolicy = { mode, cost, privacy, prefId ->
+                    viewModel.setModelSelectionPolicy(mode, cost, privacy, prefId)
+                },
+                onResumeCheckpoint = viewModel::resumeAgentCheckpoint,
+                onDismissCheckpoint = viewModel::dismissAgentCheckpoint,
                 onConfigureTavily = { searchKeyTarget = "Tavily" },
                 onClearTavily = viewModel::clearTavilySearchKey,
                 onConfigureBrave = { searchKeyTarget = "Brave" },
@@ -196,6 +213,7 @@ fun SettingsAndApiSheet(
                 onRequestScreenCapture = onRequestScreenCaptureConsent,
                 onRevokeScreenCapture = viewModel::revokeScreenCaptureConsent,
                 onToggleOverlay = viewModel::setOverlayEnabled,
+                onToggleOverlayReducedMotion = viewModel::setOverlayReducedMotion,
                 onToggleNotificationReader = viewModel::setNotificationReaderEnabled,
                 onToggleContinuousAwareness = viewModel::setContinuousAwarenessEnabled,
                 onPauseAwareness = { viewModel.pauseContinuousAwareness() },
@@ -235,7 +253,7 @@ fun SettingsAndApiSheet(
             initial = editingProvider,
             nextPriority = uiState.providers.size + 1,
             onDismiss = { showProviderDialog = false },
-            onSave = { kind, name, endpoint, model, voiceModel, visionModel, reasoningModel, imageGenModel, caps, priority, key, omniFallback ->
+            onSave = { kind, name, endpoint, model, voiceModel, visionModel, reasoningModel, imageGenModel, caps, priority, key, omniFallback, privacy, costTier, supportsJson ->
                 viewModel.saveProviderFromOnboardingOrSettings(
                     existingId = editingProvider?.id,
                     kind = kind,
@@ -249,7 +267,10 @@ fun SettingsAndApiSheet(
                     priority = priority,
                     apiKeyInput = key,
                     omniRouteFallback = omniFallback,
-                    imageGenerationModel = imageGenModel
+                    imageGenerationModel = imageGenModel,
+                    privacyLevel = privacy,
+                    costTier = costTier,
+                    supportsJsonMode = supportsJson
                 )
                 showProviderDialog = false
             }
@@ -275,6 +296,15 @@ private fun ProvidersSection(
     tavilyConfigured: Boolean,
     braveConfigured: Boolean,
     searchModeSummary: String,
+    selectionMode: SelectionMode,
+    modelCostPolicy: ModelCostPolicy,
+    privacyLevel: PrivacyLevel,
+    preferredProviderId: String?,
+    recentDiagnostics: List<RoutingDiagnostics>,
+    resumableCheckpoints: List<AgentTaskCheckpoint>,
+    onUpdateRoutingPolicy: (SelectionMode, ModelCostPolicy, PrivacyLevel, String?) -> Unit,
+    onResumeCheckpoint: (String) -> Unit,
+    onDismissCheckpoint: (String) -> Unit,
     onConfigureTavily: () -> Unit,
     onClearTavily: () -> Unit,
     onConfigureBrave: () -> Unit,
@@ -298,7 +328,7 @@ private fun ProvidersSection(
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
             Text(
-                text = "Priority order controls automatic failover. Keys are encrypted at rest via Android Keystore AES-256-GCM.",
+                text = "Adaptive routing selects the strongest compatible model per task within your privacy & budget limits.",
                 style = MaterialTheme.typography.bodySmall,
                 color = JarvisColors.TextSecondary,
                 modifier = Modifier.weight(1f)
@@ -315,6 +345,20 @@ private fun ProvidersSection(
             modifier = Modifier.fillMaxSize(),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
+            item(key = "adaptive-routing-policy-card") {
+                AdaptiveRoutingPolicyCard(
+                    providers = providers,
+                    selectionMode = selectionMode,
+                    modelCostPolicy = modelCostPolicy,
+                    privacyLevel = privacyLevel,
+                    preferredProviderId = preferredProviderId,
+                    recentDiagnostics = recentDiagnostics,
+                    resumableCheckpoints = resumableCheckpoints,
+                    onUpdateRoutingPolicy = onUpdateRoutingPolicy,
+                    onResumeCheckpoint = onResumeCheckpoint,
+                    onDismissCheckpoint = onDismissCheckpoint
+                )
+            }
             if (providers.isEmpty()) {
                 item(key = "no-providers-placeholder") {
                     Box(
@@ -623,6 +667,7 @@ private fun PermissionsSection(
     onRequestScreenCapture: () -> Unit,
     onRevokeScreenCapture: () -> Unit,
     onToggleOverlay: (Boolean) -> Unit,
+    onToggleOverlayReducedMotion: (Boolean) -> Unit,
     onToggleNotificationReader: (Boolean) -> Unit,
     onToggleContinuousAwareness: (Boolean) -> Unit,
     onPauseAwareness: () -> Unit,
@@ -703,11 +748,19 @@ private fun PermissionsSection(
         )
         if (p.overlayGranted) {
             VoiceToggleRow(
-                title = "Floating HUD Overlay",
-                subtitle = "Easily enable or turn off the floating overlay controls.",
+                title = "Floating HUD & Panda Visual Overlay",
+                subtitle = "Shows scan sweeps, target reticles, pointer motion, execution ripples, and Pause/Cancel controls.",
                 checked = p.overlayFeatureEnabled,
                 onCheckedChange = onToggleOverlay
             )
+            if (p.overlayFeatureEnabled) {
+                VoiceToggleRow(
+                    title = "Reduced Motion Overlay",
+                    subtitle = "Replaces sweeps and ripples with static target frames and highlights.",
+                    checked = uiState.overlayReducedMotion,
+                    onCheckedChange = onToggleOverlayReducedMotion
+                )
+            }
         }
         PermissionRow(
             title = "Screen Capture (MediaProjection)",
@@ -834,6 +887,140 @@ private fun PermissionRow(
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
+private fun AdaptiveRoutingPolicyCard(
+    providers: List<ProviderConfig>,
+    selectionMode: SelectionMode,
+    modelCostPolicy: ModelCostPolicy,
+    privacyLevel: PrivacyLevel,
+    preferredProviderId: String?,
+    recentDiagnostics: List<RoutingDiagnostics>,
+    resumableCheckpoints: List<AgentTaskCheckpoint>,
+    onUpdateRoutingPolicy: (SelectionMode, ModelCostPolicy, PrivacyLevel, String?) -> Unit,
+    onResumeCheckpoint: (String) -> Unit,
+    onDismissCheckpoint: (String) -> Unit
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .background(JarvisColors.SurfaceDark)
+            .border(1.dp, JarvisColors.Hairline, RoundedCornerShape(12.dp))
+            .padding(12.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Text(
+            text = "ADAPTIVE AI ROUTING & PRIVACY",
+            style = MaterialTheme.typography.labelMedium,
+            color = JarvisColors.AccentIce
+        )
+        Text("Selection Mode", style = MaterialTheme.typography.labelSmall, color = JarvisColors.TextSecondary)
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            SelectionMode.entries.forEach { mode ->
+                val selected = mode == selectionMode
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(if (selected) JarvisColors.PureWhite else JarvisColors.SurfaceElevated)
+                        .border(1.dp, JarvisColors.Hairline, RoundedCornerShape(6.dp))
+                        .clickable { onUpdateRoutingPolicy(mode, modelCostPolicy, privacyLevel, preferredProviderId) }
+                        .padding(horizontal = 8.dp, vertical = 5.dp)
+                ) {
+                    Text(mode.label, style = MaterialTheme.typography.labelSmall, color = if (selected) JarvisColors.Obsidian else JarvisColors.TextSecondary)
+                }
+            }
+        }
+        if (selectionMode == SelectionMode.PREFERRED_PROVIDER && providers.isNotEmpty()) {
+            Text("Preferred Provider", style = MaterialTheme.typography.labelSmall, color = JarvisColors.TextSecondary)
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                providers.filter { it.enabled }.forEach { prov ->
+                    val selected = prov.id == preferredProviderId
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(if (selected) JarvisColors.PureWhite else JarvisColors.SurfaceElevated)
+                            .border(1.dp, JarvisColors.Hairline, RoundedCornerShape(6.dp))
+                            .clickable { onUpdateRoutingPolicy(selectionMode, modelCostPolicy, privacyLevel, prov.id) }
+                            .padding(horizontal = 8.dp, vertical = 5.dp)
+                    ) {
+                        Text(prov.displayName, style = MaterialTheme.typography.labelSmall, color = if (selected) JarvisColors.Obsidian else JarvisColors.TextSecondary)
+                    }
+                }
+            }
+        }
+        Text("Cost Policy", style = MaterialTheme.typography.labelSmall, color = JarvisColors.TextSecondary)
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            ModelCostPolicy.entries.forEach { cost ->
+                val selected = cost == modelCostPolicy
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(if (selected) JarvisColors.PureWhite else JarvisColors.SurfaceElevated)
+                        .border(1.dp, JarvisColors.Hairline, RoundedCornerShape(6.dp))
+                        .clickable { onUpdateRoutingPolicy(selectionMode, cost, privacyLevel, preferredProviderId) }
+                        .padding(horizontal = 8.dp, vertical = 5.dp)
+                ) {
+                    Text(cost.label, style = MaterialTheme.typography.labelSmall, color = if (selected) JarvisColors.Obsidian else JarvisColors.TextSecondary)
+                }
+            }
+        }
+        Text("Privacy Policy", style = MaterialTheme.typography.labelSmall, color = JarvisColors.TextSecondary)
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            PrivacyLevel.entries.forEach { priv ->
+                val selected = priv == privacyLevel
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(if (selected) JarvisColors.PureWhite else JarvisColors.SurfaceElevated)
+                        .border(1.dp, JarvisColors.Hairline, RoundedCornerShape(6.dp))
+                        .clickable { onUpdateRoutingPolicy(selectionMode, modelCostPolicy, priv, preferredProviderId) }
+                        .padding(horizontal = 8.dp, vertical = 5.dp)
+                ) {
+                    Text(priv.label, style = MaterialTheme.typography.labelSmall, color = if (selected) JarvisColors.Obsidian else JarvisColors.TextSecondary)
+                }
+            }
+        }
+        if (recentDiagnostics.isNotEmpty()) {
+            HorizontalDivider(color = JarvisColors.Hairline, modifier = Modifier.padding(vertical = 2.dp))
+            Text("Recent Routing Decisions", style = MaterialTheme.typography.labelSmall, color = JarvisColors.AccentIce)
+            recentDiagnostics.take(3).forEach { diag ->
+                val relayTag = if (diag.usedVisionRelay) " • Vision->Reasoning Relay" else ""
+                Text(
+                    text = "${diag.taskClass.label}: ${diag.selectedProviderName}/${diag.selectedModelId} (${diag.latencyMs}ms$relayTag)",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = JarvisColors.TextSecondary
+                )
+            }
+        }
+        if (resumableCheckpoints.isNotEmpty()) {
+            HorizontalDivider(color = JarvisColors.Hairline, modifier = Modifier.padding(vertical = 2.dp))
+            Text("Paused / Interrupted UI Agent Checkpoints (${resumableCheckpoints.size})", style = MaterialTheme.typography.labelSmall, color = JarvisColors.StatusWarning)
+            resumableCheckpoints.take(3).forEach { cp ->
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(JarvisColors.SurfaceElevated)
+                        .padding(horizontal = 8.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(cp.goal.take(64), style = MaterialTheme.typography.labelSmall, color = JarvisColors.TextPrimary)
+                        Text("${cp.status.label} • Step ${cp.currentStepIndex}", style = MaterialTheme.typography.labelSmall, color = JarvisColors.TextMuted)
+                    }
+                    TextButton(onClick = { onResumeCheckpoint(cp.taskId) }) {
+                        Text("Resume", color = JarvisColors.AccentIce)
+                    }
+                    TextButton(onClick = { onDismissCheckpoint(cp.taskId) }) {
+                        Text("Dismiss", color = JarvisColors.StatusDanger)
+                    }
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
 private fun ProviderEditorDialog(
     initial: ProviderConfig?,
     nextPriority: Int,
@@ -850,7 +1037,10 @@ private fun ProviderEditorDialog(
         capabilities: Set<ModelCapability>,
         priority: Int,
         apiKey: String?,
-        omniFallback: Boolean
+        omniFallback: Boolean,
+        privacyLevel: PrivacyLevel,
+        costTier: ModelCostTier,
+        supportsJsonMode: Boolean
     ) -> Unit
 ) {
     var kind by remember(initial) { mutableStateOf(initial?.kind ?: ProviderKind.OPENAI) }
@@ -868,6 +1058,9 @@ private fun ProviderEditorDialog(
     }
     var apiKey by remember { mutableStateOf("") }
     var omniFallback by remember(initial) { mutableStateOf(initial?.omniRouteFallbackEnabled ?: true) }
+    var providerPrivacy by remember(initial) { mutableStateOf(initial?.privacyLevel ?: PrivacyLevel.STANDARD) }
+    var providerCostTier by remember(initial) { mutableStateOf(initial?.costTier ?: ModelCostTier.BALANCED) }
+    var supportsJsonMode by remember(initial) { mutableStateOf(initial?.supportsJsonMode ?: true) }
 
     val fieldColors = OutlinedTextFieldDefaults.colors(
         focusedContainerColor = JarvisColors.SurfaceDark,
@@ -951,6 +1144,41 @@ private fun ProviderEditorDialog(
                         }
                     }
                 }
+                Text("Cost Tier & Privacy Level", style = MaterialTheme.typography.labelMedium, color = JarvisColors.TextSecondary)
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    ModelCostTier.entries.forEach { tier ->
+                        val active = tier == providerCostTier
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(6.dp))
+                                .background(if (active) JarvisColors.PureWhite else JarvisColors.SurfaceDark)
+                                .border(1.dp, JarvisColors.Hairline, RoundedCornerShape(6.dp))
+                                .clickable { providerCostTier = tier }
+                                .padding(horizontal = 8.dp, vertical = 5.dp)
+                        ) {
+                            Text(tier.label, style = MaterialTheme.typography.labelSmall, color = if (active) JarvisColors.Obsidian else JarvisColors.TextSecondary)
+                        }
+                    }
+                }
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    PrivacyLevel.entries.forEach { priv ->
+                        val active = priv == providerPrivacy
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(6.dp))
+                                .background(if (active) JarvisColors.PureWhite else JarvisColors.SurfaceDark)
+                                .border(1.dp, JarvisColors.Hairline, RoundedCornerShape(6.dp))
+                                .clickable { providerPrivacy = priv }
+                                .padding(horizontal = 8.dp, vertical = 5.dp)
+                        ) {
+                            Text(priv.label, style = MaterialTheme.typography.labelSmall, color = if (active) JarvisColors.Obsidian else JarvisColors.TextSecondary)
+                        }
+                    }
+                }
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
+                    Text("Supports structured JSON action mode", style = MaterialTheme.typography.bodySmall, color = JarvisColors.TextSecondary)
+                    Switch(checked = supportsJsonMode, onCheckedChange = { supportsJsonMode = it })
+                }
                 if (kind == ProviderKind.OMNIROUTE) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
                         Text("Enable OmniRoute fallback routing", style = MaterialTheme.typography.bodySmall, color = JarvisColors.TextSecondary)
@@ -976,7 +1204,10 @@ private fun ProviderEditorDialog(
                             capabilities,
                             initial?.priority ?: nextPriority,
                             apiKey.takeIf { it.isNotBlank() },
-                            omniFallback
+                            omniFallback,
+                            providerPrivacy,
+                            providerCostTier,
+                            supportsJsonMode
                         )
                     },
                     enabled = endpoint.isNotBlank() && defaultModel.isNotBlank(),

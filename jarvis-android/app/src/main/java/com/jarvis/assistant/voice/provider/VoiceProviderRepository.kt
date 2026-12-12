@@ -61,7 +61,9 @@ class VoiceProviderRepository(
             val rawNext = transform(_voiceSettings.value)
             updated = rawNext.copy(
                 speechRate = rawNext.speechRate.coerceIn(0.5f, 2.0f),
-                wakePhrase = rawNext.wakePhrase.ifBlank { "Hey JARVIS" }
+                wakePhrase = rawNext.wakePhrase.ifBlank { "Hey JARVIS" },
+                unlockGreetingText = SecretRedactor.redact(rawNext.unlockGreetingText).take(160),
+                unlockGreetingCooldownMinutes = rawNext.unlockGreetingCooldownMinutes.coerceIn(0, 1_440)
             )
             persistSettingsLocked(updated)
             _voiceSettings.value = updated
@@ -517,7 +519,12 @@ private data class VoiceSettingsDto(
     val languageTag: String = "en-US",
     val audioQuality: String = VoiceAudioQuality.HIGH.name,
     val autoFallbackEnabled: Boolean = true,
-    val androidNativeFallbackEnabled: Boolean = true
+    val androidNativeFallbackEnabled: Boolean = true,
+    val backgroundAssistantEnabled: Boolean = false,
+    val wakeWordEnabled: Boolean = false,
+    val unlockGreetingEnabled: Boolean = false,
+    val unlockGreetingText: String = VoiceSettingsUi.DEFAULT_UNLOCK_GREETING,
+    val unlockGreetingCooldownMinutes: Int = 15
 ) {
     fun toDomain(): VoiceSettingsUi {
         val parsedQuality = runCatching { VoiceAudioQuality.valueOf(audioQuality) }.getOrDefault(VoiceAudioQuality.HIGH)
@@ -535,7 +542,12 @@ private data class VoiceSettingsDto(
             languageTag = languageTag.ifBlank { "en-US" },
             audioQuality = parsedQuality,
             autoFallbackEnabled = autoFallbackEnabled,
-            androidNativeFallbackEnabled = androidNativeFallbackEnabled
+            androidNativeFallbackEnabled = androidNativeFallbackEnabled,
+            backgroundAssistantEnabled = backgroundAssistantEnabled,
+            wakeWordEnabled = wakeWordEnabled,
+            unlockGreetingEnabled = unlockGreetingEnabled,
+            unlockGreetingText = unlockGreetingText,
+            unlockGreetingCooldownMinutes = unlockGreetingCooldownMinutes.coerceIn(0, 1_440)
         )
     }
 
@@ -554,7 +566,12 @@ private data class VoiceSettingsDto(
             languageTag = s.languageTag,
             audioQuality = s.audioQuality.name,
             autoFallbackEnabled = s.autoFallbackEnabled,
-            androidNativeFallbackEnabled = s.androidNativeFallbackEnabled
+            androidNativeFallbackEnabled = s.androidNativeFallbackEnabled,
+            backgroundAssistantEnabled = s.backgroundAssistantEnabled,
+            wakeWordEnabled = s.wakeWordEnabled,
+            unlockGreetingEnabled = s.unlockGreetingEnabled,
+            unlockGreetingText = s.unlockGreetingText,
+            unlockGreetingCooldownMinutes = s.unlockGreetingCooldownMinutes
         )
     }
 }

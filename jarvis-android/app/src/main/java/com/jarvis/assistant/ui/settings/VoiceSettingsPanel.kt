@@ -50,11 +50,15 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
+import com.jarvis.assistant.domain.model.BackgroundVoiceServiceState
 import com.jarvis.assistant.domain.model.ProviderHealthStatus
 import com.jarvis.assistant.domain.model.VoiceAudioQuality
 import com.jarvis.assistant.domain.model.VoiceCapability
 import com.jarvis.assistant.domain.model.VoiceProviderConfig
 import com.jarvis.assistant.domain.model.VoiceProviderKind
+import com.jarvis.assistant.domain.model.VoiceSettingsUi
+import com.jarvis.assistant.domain.model.WakeWordEngineState
+import com.jarvis.assistant.time.IstTime
 import com.jarvis.assistant.ui.state.JarvisMainViewModel
 import com.jarvis.assistant.ui.state.JarvisUiState
 import com.jarvis.assistant.ui.theme.JarvisColors
@@ -298,8 +302,143 @@ fun VoiceSettingsPanel(
             }
         }
 
-        // Reliability & Fallbacks + Existing Interaction Toggles
-        VoiceSectionCard(title = "RELIABILITY, FALLBACK & HANDS-FREE") {
+        // Background Voice Assistant & On-Device Wake Word
+        val diag = uiState.voiceDiagnostics
+        VoiceSectionCard(title = "BACKGROUND VOICE ASSISTANT & WAKE WORD") {
+            VoiceOptionToggleRow(
+                title = "Persistent Background Voice Assistant",
+                subtitle = "Runs a persistent Android 16 microphone foreground service so J.A.R.V.I.S. keeps working across apps or while UI is closed until you pause or stop it.",
+                checked = vs.backgroundAssistantEnabled,
+                onCheckedChange = { enabled ->
+                    if (enabled) {
+                        viewModel.startOrResumeBackgroundVoiceService()
+                    } else {
+                        viewModel.stopBackgroundVoiceService()
+                    }
+                }
+            )
+            Spacer(Modifier.height(6.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                val svcColor = when (diag.serviceState) {
+                    BackgroundVoiceServiceState.RUNNING -> JarvisColors.StatusPositive
+                    BackgroundVoiceServiceState.PAUSED -> JarvisColors.StatusWarning
+                    BackgroundVoiceServiceState.BLOCKED -> JarvisColors.StatusDanger
+                    BackgroundVoiceServiceState.STOPPED -> JarvisColors.TextMuted
+                }
+                Text(
+                    text = "Service: ${diag.serviceState.label}",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = svcColor
+                )
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    when (diag.serviceState) {
+                        BackgroundVoiceServiceState.RUNNING -> {
+                            SelectableHudChip(
+                                label = "Pause",
+                                selected = false,
+                                onClick = { viewModel.pauseBackgroundVoiceService() }
+                            )
+                            SelectableHudChip(
+                                label = "Stop",
+                                selected = false,
+                                onClick = { viewModel.stopBackgroundVoiceService() }
+                            )
+                        }
+                        BackgroundVoiceServiceState.PAUSED -> {
+                            SelectableHudChip(
+                                label = "Resume",
+                                selected = true,
+                                onClick = { viewModel.startOrResumeBackgroundVoiceService() }
+                            )
+                            SelectableHudChip(
+                                label = "Stop",
+                                selected = false,
+                                onClick = { viewModel.stopBackgroundVoiceService() }
+                            )
+                        }
+                        BackgroundVoiceServiceState.STOPPED,
+                        BackgroundVoiceServiceState.BLOCKED -> {
+                            SelectableHudChip(
+                                label = "Start Service",
+                                selected = false,
+                                onClick = { viewModel.startOrResumeBackgroundVoiceService() }
+                            )
+                        }
+                    }
+                }
+            }
+            Spacer(Modifier.height(6.dp))
+            VoiceOptionToggleRow(
+                title = "On-Device Wake-Word Detection",
+                subtitle = "Stage 1 local RAM circular buffer + VAD; Stage 2 on-device SpeechRecognizer verifier. Never streams continuous audio to cloud AI.",
+                checked = vs.wakeWordEnabled,
+                onCheckedChange = { viewModel.updateVoiceSettings(wakeWordEnabled = it) }
+            )
+            Spacer(Modifier.height(6.dp))
+            OutlinedTextField(
+                value = vs.wakePhrase,
+                onValueChange = { viewModel.updateVoiceSettings(wakePhrase = it) },
+                label = { Text("Wake Phrase") },
+                singleLine = true,
+                colors = fieldColors,
+                modifier = Modifier.fillMaxWidth()
+            )
+        }
+
+        // Phone-Unlock Greeting (USER_PRESENT)
+        VoiceSectionCard(title = "PHONE-UNLOCK GREETING") {
+            VoiceOptionToggleRow(
+                title = "Speak Greeting After Phone Unlock",
+                subtitle = "Responds strictly after unlock (USER_PRESENT) without opening UI. Automatically suppresses during Silent, Vibrate, DND, calls, or media playback, and never reads notifications or secrets.",
+                checked = vs.unlockGreetingEnabled,
+                onCheckedChange = { viewModel.updateVoiceSettings(unlockGreetingEnabled = it) }
+            )
+            Spacer(Modifier.height(6.dp))
+            OutlinedTextField(
+                value = vs.unlockGreetingText,
+                onValueChange = { viewModel.updateVoiceSettings(unlockGreetingText = it) },
+                label = { Text("Custom Unlock Greeting") },
+                placeholder = { Text(VoiceSettingsUi.DEFAULT_UNLOCK_GREETING) },
+                singleLine = true,
+                colors = fieldColors,
+                modifier = Modifier.fillMaxWidth()
+            )
+            Spacer(Modifier.height(6.dp))
+            Text(
+                text = "Greeting Cooldown",
+                style = MaterialTheme.typography.labelMedium,
+                color = JarvisColors.TextSecondary
+            )
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                val cooldownOptions = listOf(
+                    0 to "Off (Every Unlock)",
+                    5 to "5 min",
+                    15 to "15 min",
+                    30 to "30 min",
+                    60 to "1 hour"
+                )
+                cooldownOptions.forEach { (minutes, label) ->
+                    SelectableHudChip(
+                        label = label,
+                        selected = vs.unlockGreetingCooldownMinutes == minutes,
+                        onClick = { viewModel.updateVoiceSettings(unlockGreetingCooldownMinutes = minutes) }
+                    )
+                }
+            }
+        }
+
+        // Reliability, Fallbacks & Interaction Toggles
+        VoiceSectionCard(title = "RELIABILITY, FALLBACK & VOICE INTERACTION") {
             VoiceOptionToggleRow(
                 title = "Automatic Provider Fallback",
                 subtitle = "On API error, quota limit, or timeout, automatically fail over to the next configured compatible provider.",
@@ -312,22 +451,6 @@ fun VoiceSettingsPanel(
                 subtitle = "Use device SpeechRecognizer & TextToSpeech when cloud Voice APIs fail or are unavailable.",
                 checked = vs.androidNativeFallbackEnabled,
                 onCheckedChange = { viewModel.updateVoiceSettings(androidNativeFallbackEnabled = it) }
-            )
-            Spacer(Modifier.height(6.dp))
-            VoiceOptionToggleRow(
-                title = "Hands-Free Listening Mode",
-                subtitle = "Runs a persistent Android 16 microphone foreground service notification when enabled.",
-                checked = vs.handsFreeEnabled,
-                onCheckedChange = { viewModel.updateVoiceSettings(handsFree = it) }
-            )
-            Spacer(Modifier.height(6.dp))
-            OutlinedTextField(
-                value = vs.wakePhrase,
-                onValueChange = { viewModel.updateVoiceSettings(wakePhrase = it) },
-                label = { Text("Wake Phrase") },
-                singleLine = true,
-                colors = fieldColors,
-                modifier = Modifier.fillMaxWidth()
             )
             Spacer(Modifier.height(6.dp))
             VoiceOptionToggleRow(
@@ -350,6 +473,122 @@ fun VoiceSettingsPanel(
                 checked = vs.quietMode,
                 onCheckedChange = { viewModel.updateVoiceSettings(quietMode = it) }
             )
+        }
+
+        // Live Voice & System Diagnostics
+        VoiceSectionCard(title = "VOICE & SYSTEM DIAGNOSTICS") {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "Real runtime & Galaxy A17 / Android 16 hardware state",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = JarvisColors.TextSecondary,
+                    modifier = Modifier.weight(1f)
+                )
+                TextButton(onClick = { viewModel.refreshVoiceDiagnostics() }) {
+                    Icon(Icons.Outlined.Refresh, contentDescription = null, tint = JarvisColors.AccentIce, modifier = Modifier.size(16.dp))
+                    Text(" Refresh", color = JarvisColors.AccentIce)
+                }
+            }
+
+            DiagnosticRow(
+                label = "Microphone Permission",
+                value = if (diag.micPermissionGranted) "Granted" else "Missing — grant RECORD_AUDIO in Permissions",
+                valueColor = if (diag.micPermissionGranted) JarvisColors.StatusPositive else JarvisColors.StatusDanger
+            )
+            DiagnosticRow(
+                label = "Foreground Service",
+                value = "${diag.serviceState.label}${if (diag.pausedByUser) " (User paused — mic released)" else ""}",
+                valueColor = when (diag.serviceState) {
+                    BackgroundVoiceServiceState.RUNNING -> JarvisColors.StatusPositive
+                    BackgroundVoiceServiceState.PAUSED -> JarvisColors.StatusWarning
+                    BackgroundVoiceServiceState.BLOCKED -> JarvisColors.StatusDanger
+                    BackgroundVoiceServiceState.STOPPED -> JarvisColors.TextSecondary
+                }
+            )
+            DiagnosticRow(
+                label = "Wake-Word Engine",
+                value = "${diag.wakeEngineState.label}: ${diag.wakeEngineDetail}",
+                valueColor = when (diag.wakeEngineState) {
+                    WakeWordEngineState.ACTIVE_OFFLINE_VERIFIER,
+                    WakeWordEngineState.ACTIVE_LOCAL_VAD_FALLBACK -> JarvisColors.StatusPositive
+                    WakeWordEngineState.PAUSED_BY_USER,
+                    WakeWordEngineState.PAUSED_MIC_CONTENTION,
+                    WakeWordEngineState.SCREEN_OFF_RESTRICTED -> JarvisColors.StatusWarning
+                    WakeWordEngineState.UNAVAILABLE -> JarvisColors.StatusDanger
+                    WakeWordEngineState.INACTIVE -> JarvisColors.TextSecondary
+                }
+            )
+            DiagnosticRow(
+                label = "Offline Speech Recognition",
+                value = if (diag.offlineSpeechAvailable) {
+                    "On-device recognizer available"
+                } else {
+                    "Strict on-device pack unavailable — using local SpeechRecognizer fallback"
+                },
+                valueColor = if (diag.offlineSpeechAvailable) JarvisColors.StatusPositive else JarvisColors.StatusWarning
+            )
+            DiagnosticRow(
+                label = "Battery Optimisation",
+                value = if (diag.ignoringBatteryOptimizations) {
+                    "Unrestricted (Exempted)"
+                } else {
+                    "Restricted — Android/One UI may throttle background voice"
+                },
+                valueColor = if (diag.ignoringBatteryOptimizations) JarvisColors.StatusPositive else JarvisColors.StatusWarning
+            )
+            if (!diag.ignoringBatteryOptimizations) {
+                OutlinedButton(onClick = { viewModel.openBatteryOptimizationSettings() }) {
+                    Text("Configure Battery Settings", color = JarvisColors.AccentIce)
+                }
+            }
+            DiagnosticRow(
+                label = "Screen-Off / One UI Note",
+                value = diag.screenOffListeningNote,
+                valueColor = JarvisColors.TextSecondary
+            )
+            DiagnosticRow(
+                label = "Last Listening Session",
+                value = "${diag.lastListeningSessionMs?.let { IstTime.formatShort(it) } ?: "Never"} — ${diag.lastListeningOutcome}",
+                valueColor = JarvisColors.TextSecondary
+            )
+            DiagnosticRow(
+                label = "Last Unlock Greeting",
+                value = "${diag.lastUnlockGreetingMs?.let { IstTime.formatShort(it) } ?: "Never"} — ${diag.lastUnlockGreetingStatus}",
+                valueColor = JarvisColors.TextSecondary
+            )
+            DiagnosticRow(
+                label = "Last Event",
+                value = diag.lastDiagnosticEvent,
+                valueColor = JarvisColors.AccentIce
+            )
+
+            diag.rebootRecoveryNotice?.let { notice ->
+                Spacer(Modifier.height(4.dp))
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(JarvisColors.SurfaceElevated)
+                        .border(1.dp, JarvisColors.StatusWarning, RoundedCornerShape(8.dp))
+                        .padding(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Text(
+                        text = notice,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = JarvisColors.StatusWarning
+                    )
+                    SelectableHudChip(
+                        label = "Resume Background Voice Now",
+                        selected = true,
+                        onClick = { viewModel.startOrResumeBackgroundVoiceService() }
+                    )
+                }
+            }
         }
 
         // Voice Providers Manager
@@ -476,6 +715,25 @@ private fun SelectableHudChip(
             style = MaterialTheme.typography.labelSmall,
             color = if (selected) JarvisColors.Obsidian else JarvisColors.TextPrimary
         )
+    }
+}
+
+@Composable
+private fun DiagnosticRow(
+    label: String,
+    value: String,
+    valueColor: androidx.compose.ui.graphics.Color
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(8.dp))
+            .background(JarvisColors.SurfaceElevated)
+            .padding(horizontal = 10.dp, vertical = 7.dp),
+        verticalArrangement = Arrangement.spacedBy(2.dp)
+    ) {
+        Text(label, style = MaterialTheme.typography.labelSmall, color = JarvisColors.TextMuted)
+        Text(value, style = MaterialTheme.typography.labelMedium, color = valueColor)
     }
 }
 

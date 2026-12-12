@@ -135,10 +135,18 @@ class ScreenUnderstandingEngine(
 
         var ocrText = ""
         var capturedImageBase64: String? = null
+        var capturedWidthPx = treeSnapshot?.screenWidthPx ?: 0
+        var capturedHeightPx = treeSnapshot?.screenHeightPx ?: 0
         if (includeOcrScreenshot) {
             when (val axShot = accessibilityScreenshotProvider()) {
                 is ScreenshotOutcome.Success -> {
                     try {
+                        axShot.bitmap?.let { bmp ->
+                            if (!bmp.isRecycled) {
+                                if (capturedWidthPx <= 0) capturedWidthPx = bmp.width
+                                if (capturedHeightPx <= 0) capturedHeightPx = bmp.height
+                            }
+                        }
                         capturedImageBase64 = encodeBitmapBoundedJpeg(axShot.bitmap)
                         val ocr = ocrRecognizer.recognizeCapture(axShot)
                         ocrText = DeviceSecurityGuard.redactSensitiveText(ocr.getOrNull())
@@ -157,6 +165,12 @@ class ScreenUnderstandingEngine(
                         when (val mpShot = mediaProjectionCaptureProvider()) {
                             is ScreenshotOutcome.Success -> {
                                 try {
+                                    mpShot.bitmap?.let { bmp ->
+                                        if (!bmp.isRecycled) {
+                                            if (capturedWidthPx <= 0) capturedWidthPx = bmp.width
+                                            if (capturedHeightPx <= 0) capturedHeightPx = bmp.height
+                                        }
+                                    }
                                     capturedImageBase64 = encodeBitmapBoundedJpeg(mpShot.bitmap)
                                     val ocr = ocrRecognizer.recognizeCapture(mpShot)
                                     ocrText = DeviceSecurityGuard.redactSensitiveText(ocr.getOrNull())
@@ -230,7 +244,13 @@ class ScreenUnderstandingEngine(
             headings = headings,
             expandableLabels = expandables,
             detectedUrls = detectedUrls,
-            actionableLabels = actionable
+            actionableLabels = actionable,
+            screenshotBase64 = safeVisionImage,
+            screenWidthPx = capturedWidthPx,
+            screenHeightPx = capturedHeightPx,
+            screenStateVersion = treeSnapshot?.screenStateVersion ?: 0L,
+            structuralDigest = treeSnapshot?.digestHash.orEmpty(),
+            treeSnapshot = treeSnapshot
         )
     }
 

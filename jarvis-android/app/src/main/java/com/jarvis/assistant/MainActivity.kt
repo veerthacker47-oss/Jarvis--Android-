@@ -99,6 +99,8 @@ class MainActivity : ComponentActivity() {
                         if (event == Lifecycle.Event.ON_RESUME) {
                             vm.refreshPermissions()
                             vm.onAppForegrounded()
+                        } else if (event == Lifecycle.Event.ON_PAUSE) {
+                            vm.onAppBackgrounded()
                         }
                     }
                     lifecycleOwner.lifecycle.addObserver(observer)

@@ -33,7 +33,14 @@ interface PlatformAutomationOps {
     fun sendTextShareIntent(text: String, targetPackage: String?): Result<String>
     fun inspectScreen(): AccessibilityActionOutcome
     suspend fun tapElement(query: String): AccessibilityActionOutcome
+    suspend fun tapTarget(
+        query: String?,
+        elementId: String? = null,
+        nodeIndex: Int? = null
+    ): AccessibilityActionOutcome = tapElement(query ?: elementId ?: "#${nodeIndex ?: 0}")
     suspend fun tapCoordinates(x: Float, y: Float): AccessibilityActionOutcome
+    suspend fun swipe(x1: Float, y1: Float, x2: Float, y2: Float): AccessibilityActionOutcome =
+        scroll(if (y2 < y1) "down" else "up")
     suspend fun typeText(targetQuery: String?, text: String): AccessibilityActionOutcome
     suspend fun scroll(direction: String): AccessibilityActionOutcome
     suspend fun expandContent(targetQuery: String? = null): AccessibilityActionOutcome =
@@ -45,6 +52,10 @@ interface PlatformAutomationOps {
     ): AccessibilityActionOutcome = scroll(direction)
     suspend fun globalNavigation(action: String): AccessibilityActionOutcome
     suspend fun understandScreen(includeOcr: Boolean, imageUri: String?, explainPrompt: String?): ScreenUnderstandingResult
+    fun screenDimensions(): Pair<Int, Int> {
+        val snap = inspectScreen().verifiedSnapshot
+        return (snap?.screenWidthPx ?: 0) to (snap?.screenHeightPx ?: 0)
+    }
     fun isNotificationAccessGranted(): Boolean
     fun isNotificationPolicyEnabled(): Boolean
     fun recentNotifications(): List<CapturedNotificationItem>
@@ -152,13 +163,31 @@ class AndroidPlatformAutomationOps(
 
     override suspend fun tapElement(query: String): AccessibilityActionOutcome = AccessibilityBridge.tapElement(query)
 
+    override suspend fun tapTarget(
+        query: String?,
+        elementId: String?,
+        nodeIndex: Int?
+    ): AccessibilityActionOutcome = AccessibilityBridge.tapElement(
+        query = query ?: elementId ?: "",
+        elementId = elementId,
+        nodeIndex = nodeIndex
+    )
+
     override suspend fun tapCoordinates(x: Float, y: Float): AccessibilityActionOutcome =
         AccessibilityBridge.tapCoordinates(x, y)
+
+    override suspend fun swipe(x1: Float, y1: Float, x2: Float, y2: Float): AccessibilityActionOutcome =
+        AccessibilityBridge.swipe(x1, y1, x2, y2)
 
     override suspend fun typeText(targetQuery: String?, text: String): AccessibilityActionOutcome =
         AccessibilityBridge.typeText(targetQuery, text)
 
     override suspend fun scroll(direction: String): AccessibilityActionOutcome = AccessibilityBridge.scroll(direction)
+
+    override fun screenDimensions(): Pair<Int, Int> {
+        val dm = context.resources.displayMetrics
+        return dm.widthPixels to dm.heightPixels
+    }
 
     override suspend fun expandContent(targetQuery: String?): AccessibilityActionOutcome =
         AccessibilityBridge.expandContent(targetQuery)
@@ -216,6 +245,8 @@ class AndroidDeviceAutomationBridge(
     private val ops: PlatformAutomationOps,
     private val workspaceFilesDir: File
 ) : DeviceAutomationBridge {
+
+    val platformOps: PlatformAutomationOps get() = ops
 
     constructor(
         context: Context,

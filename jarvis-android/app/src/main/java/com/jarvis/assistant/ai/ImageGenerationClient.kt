@@ -80,6 +80,7 @@ class ImageGenerationClient(
                     ProviderKind.OMNIROUTE,
                     ProviderKind.CUSTOM_OPENAI -> requestOpenAiImagesEndpoint(candidate, cleanPrompt, aspectRatio)
                     ProviderKind.ANTHROPIC,
+                    ProviderKind.DEEPSEEK,
                     ProviderKind.GROQ -> throw IllegalStateException("${candidate.provider.kind.displayTitle} does not support native image generation endpoints.")
                 }
             }

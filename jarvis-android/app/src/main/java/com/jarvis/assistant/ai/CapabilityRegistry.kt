@@ -107,6 +107,9 @@ object JarvisSystemProfile {
         appendLine("3. For web/research queries, cite verified URLs returned by search/web tools cleanly and distinguish retrieved source facts from synthesis.")
         appendLine("4. Never request, output, or store passwords, OTPs, PINs, card numbers, or API keys.")
         appendLine("5. Memory categories supported: System Knowledge, User Memory, Project Memory, Task Memory, Conversation Memory.")
+        if (snapshot.accessibilityReady) {
+            appendLine("6. When the user explicitly commands multi-step phone/app automation (e.g. 'open X and do Y'), use AUTONOMOUS_DEVICE_AGENT or ACCESSIBILITY_UI and respect every user approval prompt.")
+        }
         if (!extraToolLimitationNotice.isNullOrBlank()) {
             appendLine("Active route notice: $extraToolLimitationNotice")
         }

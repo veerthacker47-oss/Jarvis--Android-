@@ -334,3 +334,25 @@ interface TimerDao {
     @Query("DELETE FROM timers WHERE id = :id")
     suspend fun deleteById(id: String)
 }
+
+@Dao
+interface AgentCheckpointDao {
+    @Query("SELECT * FROM agent_task_checkpoints ORDER BY updatedAtMs DESC")
+    fun observeAll(): Flow<List<AgentTaskCheckpointEntity>>
+
+    @Query("SELECT * FROM agent_task_checkpoints WHERE status NOT IN ('COMPLETED', 'FAILED', 'CANCELLED') ORDER BY updatedAtMs DESC")
+    fun observeResumable(): Flow<List<AgentTaskCheckpointEntity>>
+
+    @Query("SELECT * FROM agent_task_checkpoints WHERE taskId = :taskId LIMIT 1")
+    suspend fun findById(taskId: String): AgentTaskCheckpointEntity?
+
+    @Query("SELECT * FROM agent_task_checkpoints WHERE status NOT IN ('COMPLETED', 'FAILED', 'CANCELLED') ORDER BY updatedAtMs DESC")
+    suspend fun getResumable(): List<AgentTaskCheckpointEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(entity: AgentTaskCheckpointEntity)
+
+    @Query("DELETE FROM agent_task_checkpoints WHERE taskId = :taskId")
+    suspend fun deleteById(taskId: String)
+}
+

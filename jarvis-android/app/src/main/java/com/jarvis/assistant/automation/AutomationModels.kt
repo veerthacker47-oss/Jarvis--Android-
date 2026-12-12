@@ -1,5 +1,6 @@
 package com.jarvis.assistant.automation
 
+import java.security.MessageDigest
 import java.util.UUID
 
 data class UiNodeBounds(
@@ -10,6 +11,8 @@ data class UiNodeBounds(
 ) {
     val centerX: Float get() = (left + right) / 2f
     val centerY: Float get() = (top + bottom) / 2f
+    val width: Int get() = (right - left).coerceAtLeast(0)
+    val height: Int get() = (bottom - top).coerceAtLeast(0)
 }
 
 data class UiNodeSnapshot(
@@ -28,7 +31,8 @@ data class UiNodeSnapshot(
     val isExpandable: Boolean = false,
     val isCheckedOrSelected: Boolean = false,
     val hintText: String = "",
-    val nodeRole: String = ""
+    val nodeRole: String = "",
+    val enabled: Boolean = true
 ) {
     fun displayLabel(): String {
         val label = when {
@@ -41,6 +45,8 @@ data class UiNodeSnapshot(
         }
         return label.take(160)
     }
+
+    fun shortResourceId(): String? = viewIdResourceName?.substringAfterLast("/")?.takeIf { it.isNotBlank() }
 }
 
 data class ScreenTreeSnapshot(
@@ -48,8 +54,56 @@ data class ScreenTreeSnapshot(
     val capturedAtMs: Long = System.currentTimeMillis(),
     val nodes: List<UiNodeSnapshot>,
     val truncatedCount: Int = 0,
-    val containsSensitiveFields: Boolean = false
+    val containsSensitiveFields: Boolean = false,
+    val screenStateVersion: Long = 0L,
+    val screenWidthPx: Int = 0,
+    val screenHeightPx: Int = 0,
+    val digestHash: String = computeDigestFor(packageName, nodes)
 ) {
+    fun findNodeByTarget(
+        elementId: String? = null,
+        label: String? = null,
+        nodeIndex: Int? = null
+    ): UiNodeSnapshot? {
+        if (nodeIndex != null) {
+            val byIndex = nodes.firstOrNull { it.index == nodeIndex }
+            if (byIndex != null) {
+                val idOk = elementId.isNullOrBlank() ||
+                    byIndex.viewIdResourceName.equals(elementId, ignoreCase = true) ||
+                    byIndex.shortResourceId().equals(elementId, ignoreCase = true)
+                if (idOk) return byIndex
+            }
+        }
+        if (!elementId.isNullOrBlank()) {
+            val cleanId = elementId.trim().lowercase()
+            val byExactId = nodes.firstOrNull { node ->
+                val full = node.viewIdResourceName?.lowercase().orEmpty()
+                val short = node.shortResourceId()?.lowercase().orEmpty()
+                full == cleanId || short == cleanId || full.endsWith("/$cleanId")
+            }
+            if (byExactId != null) return byExactId
+        }
+        if (!label.isNullOrBlank()) {
+            val cleanLabel = label.trim().lowercase()
+            nodes.firstOrNull { node ->
+                !node.isPasswordMasked && (
+                    node.text.equals(cleanLabel, ignoreCase = true) ||
+                        node.contentDescription.equals(cleanLabel, ignoreCase = true) ||
+                        node.hintText.equals(cleanLabel, ignoreCase = true)
+                    )
+            }?.let { return it }
+
+            return nodes.firstOrNull { node ->
+                !node.isPasswordMasked && (
+                    node.displayLabel().lowercase().contains(cleanLabel) ||
+                        node.text.lowercase().contains(cleanLabel) ||
+                        node.contentDescription.lowercase().contains(cleanLabel)
+                    )
+            }
+        }
+        return null
+    }
+
     fun extractHeadings(): List<String> = nodes
         .filter { !it.isPasswordMasked && (it.isHeading || it.nodeRole.equals("heading", ignoreCase = true)) }
         .map { it.displayLabel() }
@@ -67,7 +121,6 @@ data class ScreenTreeSnapshot(
             "${it.text} ${it.contentDescription} ${it.hintText}"
         }
         val explicit = URL_REGEX.findAll(allText).map { it.value.trimEnd('.', ',', ';', ')') }.toMutableSet()
-        // Also inspect browser address bar patterns like domain.com/path
         nodes.filter {
             val id = it.viewIdResourceName.orEmpty().lowercase()
             id.contains("url") || id.contains("address") || id.contains("omnibox")
@@ -94,7 +147,7 @@ data class ScreenTreeSnapshot(
         .joinToString("\n")
 
     fun toCompactSummary(maxNodes: Int = 35): String = buildString {
-        appendLine("Foreground app package: $packageName")
+        appendLine("Foreground app package: $packageName (screenStateVersion=$screenStateVersion, viewport=${screenWidthPx}x${screenHeightPx})")
         if (containsSensitiveFields) {
             appendLine("Note: Password/sensitive input values were masked.")
         }
@@ -112,6 +165,7 @@ data class ScreenTreeSnapshot(
         }
         nodes.take(maxNodes).forEach { node ->
             val tags = buildList {
+                if (!node.enabled) add("disabled")
                 if (node.isHeading) add("heading")
                 if (node.isExpandable || looksLikeExpandControl(node.displayLabel())) add("expandable")
                 if (node.clickable) add("clickable")
@@ -121,7 +175,9 @@ data class ScreenTreeSnapshot(
                 if (node.isCheckedOrSelected) add("selected")
             }.joinToString(",")
             val tagPart = if (tags.isNotEmpty()) " [$tags]" else ""
-            appendLine("- #${node.index}: ${node.displayLabel()}$tagPart")
+            val idPart = node.shortResourceId()?.let { " id=$it" }.orEmpty()
+            val boxPart = " bounds=(${node.bounds.left},${node.bounds.top},${node.bounds.right},${node.bounds.bottom})"
+            appendLine("- #${node.index}: ${node.displayLabel()}$tagPart$idPart$boxPart")
         }
         if (truncatedCount > 0 || nodes.size > maxNodes) {
             appendLine("... (${nodes.size - nodes.take(maxNodes).size + truncatedCount} additional nodes omitted)")
@@ -137,6 +193,28 @@ data class ScreenTreeSnapshot(
             return clean.equals("more", ignoreCase = true) ||
                 clean.equals("...more", ignoreCase = true) ||
                 EXPAND_REGEX.containsMatchIn(clean)
+        }
+
+        fun computeDigestFor(packageName: String, nodes: List<UiNodeSnapshot>): String {
+            val raw = buildString {
+                append(packageName)
+                nodes.take(45).forEach { n ->
+                    append('|')
+                    append(n.index)
+                    append(':')
+                    append(n.shortResourceId().orEmpty())
+                    append(':')
+                    append(if (n.isPasswordMasked) "PW" else n.displayLabel().take(40))
+                    append(':')
+                    append(n.enabled)
+                    append(':')
+                    append(n.bounds.centerX.toInt())
+                    append(',')
+                    append(n.bounds.centerY.toInt())
+                }
+            }
+            val digest = MessageDigest.getInstance("SHA-256").digest(raw.toByteArray(Charsets.UTF_8))
+            return digest.joinToString("") { "%02x".format(it) }.take(24)
         }
     }
 }
@@ -160,7 +238,13 @@ data class ScreenUnderstandingResult(
     val headings: List<String> = emptyList(),
     val expandableLabels: List<String> = emptyList(),
     val detectedUrls: List<String> = emptyList(),
-    val actionableLabels: List<String> = emptyList()
+    val actionableLabels: List<String> = emptyList(),
+    val screenshotBase64: String? = null,
+    val screenWidthPx: Int = 0,
+    val screenHeightPx: Int = 0,
+    val screenStateVersion: Long = 0L,
+    val structuralDigest: String = "",
+    val treeSnapshot: ScreenTreeSnapshot? = null
 )
 
 data class ScreenObservationEvent(
@@ -191,11 +275,35 @@ enum class NotificationFilterMode {
     ALL_EXCEPT_BLOCKED
 }
 
+enum class OverlayAutomationPhase(val label: String) {
+    IDLE("Standby"),
+    SCANNING("Scanning screen"),
+    PLANNING("Reasoning next step"),
+    TARGETING("Targeting control"),
+    EXECUTING("Executing gesture"),
+    WAITING_APPROVAL("Awaiting user approval"),
+    COMPLETED("Step complete"),
+    FAILED("Action blocked")
+}
+
 data class OverlayHudState(
     val featureEnabled: Boolean = false,
     val permissionGranted: Boolean = false,
     val activeRunId: String? = null,
     val activeAgentName: String? = null,
     val statusText: String = "Standby",
-    val isPaused: Boolean = false
+    val isPaused: Boolean = false,
+    val phase: OverlayAutomationPhase = OverlayAutomationPhase.IDLE,
+    val targetBounds: UiNodeBounds? = null,
+    val pointerX: Float? = null,
+    val pointerY: Float? = null,
+    val rippleX: Float? = null,
+    val rippleY: Float? = null,
+    val rippleSuccess: Boolean = true,
+    val rippleNonce: Long = 0L,
+    val typingActive: Boolean = false,
+    val typingLabel: String? = null,
+    val reducedMotionEnabled: Boolean = false,
+    val statusBadgeText: String = "Standby",
+    val stepCounterText: String = ""
 )

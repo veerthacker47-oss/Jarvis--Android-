@@ -2,6 +2,7 @@ package com.jarvis.assistant.data.local
 
 import android.content.Context
 import com.jarvis.assistant.automation.DeviceSecurityGuard
+import com.jarvis.assistant.domain.model.AgentTaskCheckpoint
 import com.jarvis.assistant.domain.model.AutonomousTaskStatus
 import com.jarvis.assistant.domain.model.BrowserResearchHistoryEntry
 import com.jarvis.assistant.domain.model.CapturedKnowledgeItem
@@ -58,6 +59,7 @@ class AssistantPersistenceRepository(
     private val whatsAppRuleDao = db.whatsAppWatchRuleDao()
     private val whatsAppLogDao = db.whatsAppActionLogDao()
     private val timerDao = db.timerDao()
+    private val agentCheckpointDao = db.agentCheckpointDao()
     private val metaJson = Json { ignoreUnknownKeys = true }
     private val conversationDeliveryMutex = Mutex()
 
@@ -114,6 +116,9 @@ class AssistantPersistenceRepository(
 
     val timersFlow: Flow<List<TimerEntry>> =
         timerDao.observeAll().map { list -> list.map { it.toDomain() } }
+
+    val resumableAgentCheckpointsFlow: Flow<List<AgentTaskCheckpoint>> =
+        agentCheckpointDao.observeResumable().map { list -> list.map { it.toDomain() } }
 
     // ---- Conversations & Messages
 
@@ -831,6 +836,63 @@ class AssistantPersistenceRepository(
 
     suspend fun clearWhatsAppActionLogs() {
         whatsAppLogDao.deleteAll()
+    }
+
+    // ---- Resumable Multimodal Agent Checkpoints
+
+    suspend fun saveAgentCheckpoint(checkpoint: AgentTaskCheckpoint): AgentTaskCheckpoint {
+        val safe = checkpoint.copy(
+            goal = DeviceSecurityGuard.redactSensitiveText(SecretRedactor.redact(checkpoint.goal)),
+            completedStepsJson = DeviceSecurityGuard.redactSensitiveText(SecretRedactor.redact(checkpoint.completedStepsJson)),
+            lastActionJson = DeviceSecurityGuard.redactSensitiveText(SecretRedactor.redact(checkpoint.lastActionJson)),
+            lastActionOutcome = DeviceSecurityGuard.redactSensitiveText(SecretRedactor.redact(checkpoint.lastActionOutcome)),
+            pendingApprovalJson = checkpoint.pendingApprovalJson?.let {
+                DeviceSecurityGuard.redactSensitiveText(SecretRedactor.redact(it))
+            },
+            updatedAtMs = if (checkpoint.updatedAtMs > 0L) checkpoint.updatedAtMs else System.currentTimeMillis()
+        )
+        agentCheckpointDao.upsert(AgentTaskCheckpointEntity.fromDomain(safe))
+        return safe
+    }
+
+    suspend fun loadAgentCheckpoint(taskId: String): AgentTaskCheckpoint? =
+        agentCheckpointDao.findById(taskId)?.toDomain()
+
+    suspend fun loadResumableAgentCheckpoints(): List<AgentTaskCheckpoint> =
+        agentCheckpointDao.getResumable().map { it.toDomain() }
+
+    /**
+     * Converts any RUNNING agent checkpoint stranded by an OS kill or device reboot into
+     * INTERRUPTED while strictly preserving `pendingApprovalJson`, `completedStepsJson`,
+     * and `sequenceCounter` so sensitive confirmations are never bypassed on resume.
+     */
+    suspend fun recoverInterruptedAgentCheckpointsAfterRestart(
+        reason: String,
+        nowMs: Long = System.currentTimeMillis()
+    ): Int {
+        val resumable = loadResumableAgentCheckpoints()
+        var transitioned = 0
+        for (cp in resumable) {
+            if (cp.status == com.jarvis.assistant.domain.model.AgentRunStatus.RUNNING) {
+                val safeReason = DeviceSecurityGuard.redactSensitiveText(SecretRedactor.redact(reason))
+                val updated = cp.copy(
+                    status = com.jarvis.assistant.domain.model.AgentRunStatus.INTERRUPTED,
+                    lastActionOutcome = if (cp.pendingApprovalJson != null) {
+                        "$safeReason (Pending approval preserved — manual confirmation required)"
+                    } else {
+                        safeReason
+                    },
+                    updatedAtMs = nowMs
+                )
+                agentCheckpointDao.upsert(AgentTaskCheckpointEntity.fromDomain(updated))
+                transitioned++
+            }
+        }
+        return transitioned
+    }
+
+    suspend fun deleteAgentCheckpoint(taskId: String) {
+        agentCheckpointDao.deleteById(taskId)
     }
 
     private fun computeKnowledgeHash(topic: String, title: String, summary: String, url: String): String {

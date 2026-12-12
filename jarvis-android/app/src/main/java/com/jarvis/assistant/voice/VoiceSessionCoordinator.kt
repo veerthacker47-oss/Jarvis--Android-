@@ -58,7 +58,9 @@ class VoiceSessionCoordinator(
     private val onRealtimeUserTranscript: (String) -> Unit = {},
     private val onRealtimeAssistantReply: (String, providerName: String) -> Unit = { _, _ -> },
     private val systemInstructionsProvider: () -> String = { "" },
-    private val isNetworkOnline: () -> Boolean = { true }
+    private val isNetworkOnline: () -> Boolean = { true },
+    private val externalWakeWordActiveProvider: () -> Boolean = { false },
+    private val onPauseExternalWakeWord: (Boolean) -> Unit = {}
 ) {
     private val appContext = context.applicationContext
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
@@ -121,10 +123,20 @@ class VoiceSessionCoordinator(
                     JarvisVoiceServiceBus.ServiceEvent.INTERRUPT_OR_TALK_PRESSED -> {
                         onVoiceButtonPressed()
                     }
+                    JarvisVoiceServiceBus.ServiceEvent.PAUSE_LISTENING_PRESSED -> {
+                        stopMonitorOnly()
+                        cancelAllPlaybackAndStt()
+                        setPhase(AssistantPhase.IDLE)
+                    }
+                    JarvisVoiceServiceBus.ServiceEvent.RESUME_LISTENING_PRESSED -> {
+                        if (_phase.value == AssistantPhase.IDLE) {
+                            onPauseExternalWakeWord(false)
+                        }
+                    }
                     JarvisVoiceServiceBus.ServiceEvent.STOP_HANDS_FREE_PRESSED,
                     JarvisVoiceServiceBus.ServiceEvent.SERVICE_TERMINATED -> {
                         stopMonitorOnly()
-                        settings = settings.copy(handsFreeEnabled = false)
+                        settings = settings.copy(handsFreeEnabled = false, backgroundAssistantEnabled = false)
                         onServiceStoppedExternally()
                     }
                 }
@@ -133,13 +145,17 @@ class VoiceSessionCoordinator(
     }
 
     fun updateSettings(newSettings: VoiceSettingsUi) {
-        val prevHandsFree = settings.handsFreeEnabled
+        val prevHandsFree = settings.handsFreeEnabled || settings.backgroundAssistantEnabled
+        val nextPersistent = newSettings.handsFreeEnabled || newSettings.backgroundAssistantEnabled
         val prevRealtimeId = settings.selectedRealtimeProviderId
         settings = newSettings
-        if (newSettings.handsFreeEnabled && !prevHandsFree) {
+        if (nextPersistent && !prevHandsFree) {
             enableHandsFreeMode()
-        } else if (!newSettings.handsFreeEnabled && prevHandsFree) {
+        } else if (!nextPersistent && prevHandsFree) {
             disableHandsFreeMode()
+        } else if (nextPersistent && !externalWakeWordActiveProvider() && !newSettings.wakeWordEnabled) {
+            // Wake phrase was toggled off while background service remains active
+            stopMonitorOnly()
         }
         if (prevRealtimeId != newSettings.selectedRealtimeProviderId && _realtimeSessionActive.value) {
             stopRealtimeVoiceSession("Voice configuration updated")
@@ -173,18 +189,33 @@ class VoiceSessionCoordinator(
             AssistantPhase.LISTENING -> {
                 cancelActiveSttOnly()
                 setPhase(AssistantPhase.IDLE)
-                if (settings.handsFreeEnabled) {
+                if (isPersistentStandbyEnabled()) {
                     startWakeWordMonitor()
                 }
             }
             AssistantPhase.IDLE -> {
                 if (sttTurnInFlight.get()) return
                 stopMonitorOnly()
+                onPauseExternalWakeWord(true)
                 scope.launch {
                     delay(60L)
                     beginCommandListening(expectWakePhrase = false)
                 }
             }
+        }
+    }
+
+    fun beginCommandCaptureAfterWakePhrase() {
+        if (!hasMicrophonePermission()) {
+            onStatusNotice("Microphone permission is required for voice commands.")
+            return
+        }
+        if (sttTurnInFlight.get()) return
+        stopMonitorOnly()
+        onPauseExternalWakeWord(true)
+        scope.launch {
+            delay(80L)
+            beginCommandListening(expectWakePhrase = false)
         }
     }
 
@@ -279,13 +310,14 @@ class VoiceSessionCoordinator(
         _audioLevel.value = 0f
         setPhase(AssistantPhase.IDLE)
         onBargeInRequested()
-        if (settings.handsFreeEnabled && hasMicrophonePermission() && !_realtimeSessionActive.value) {
+        if (isPersistentStandbyEnabled() && hasMicrophonePermission() && !_realtimeSessionActive.value) {
             startWakeWordMonitor()
         }
     }
 
     fun markThinking() {
         stopMonitorOnly()
+        onPauseExternalWakeWord(true)
         cancelActiveSttOnly()
         _partialTranscript.value = ""
         _audioLevel.value = 0f
@@ -293,10 +325,10 @@ class VoiceSessionCoordinator(
     }
 
     fun speakReply(text: String, wasVoiceTurn: Boolean) {
-        val shouldSpeak = (wasVoiceTurn || settings.handsFreeEnabled) && !settings.quietMode
+        val shouldSpeak = (wasVoiceTurn || settings.handsFreeEnabled || settings.backgroundAssistantEnabled) && !settings.quietMode
         if (!shouldSpeak) {
             setPhase(AssistantPhase.IDLE)
-            if (settings.handsFreeEnabled && hasMicrophonePermission()) {
+            if (isPersistentStandbyEnabled() && hasMicrophonePermission()) {
                 startWakeWordMonitor()
             }
             return
@@ -304,8 +336,13 @@ class VoiceSessionCoordinator(
 
         if (text.isBlank()) {
             setPhase(AssistantPhase.IDLE)
+            if (isPersistentStandbyEnabled() && hasMicrophonePermission()) {
+                startWakeWordMonitor()
+            }
             return
         }
+
+        onPauseExternalWakeWord(true)
 
         ttsJob?.cancel()
         audioPlayer.interruptAndStop()
@@ -346,7 +383,7 @@ class VoiceSessionCoordinator(
                     _audioLevel.value = 0f
                     setPhase(AssistantPhase.IDLE)
                     onStatusNotice(res.userMessage)
-                    if (settings.handsFreeEnabled && hasMicrophonePermission()) {
+                    if (isPersistentStandbyEnabled() && hasMicrophonePermission()) {
                         startWakeWordMonitor()
                     }
                 }
@@ -370,13 +407,13 @@ class VoiceSessionCoordinator(
         if (!completedNormally) {
             return
         }
-        if ((wasVoiceTurn && settings.autoListenAfterReply) || settings.handsFreeEnabled) {
+        if ((wasVoiceTurn && settings.autoListenAfterReply) || isPersistentStandbyEnabled()) {
             scope.launch {
                 delay(120L)
                 if (hasMicrophonePermission()) {
                     if (wasVoiceTurn && settings.autoListenAfterReply) {
                         beginCommandListening(expectWakePhrase = false)
-                    } else if (settings.handsFreeEnabled) {
+                    } else if (isPersistentStandbyEnabled()) {
                         setPhase(AssistantPhase.IDLE)
                         startWakeWordMonitor()
                     }
@@ -393,7 +430,7 @@ class VoiceSessionCoordinator(
         stopMonitorOnly()
         _audioLevel.value = 0f
         setPhase(AssistantPhase.IDLE)
-        if (settings.handsFreeEnabled && hasMicrophonePermission()) {
+        if (isPersistentStandbyEnabled() && hasMicrophonePermission()) {
             startWakeWordMonitor()
         }
     }
@@ -415,15 +452,20 @@ class VoiceSessionCoordinator(
 
     private fun enableHandsFreeMode() {
         if (!hasMicrophonePermission()) {
-            settings = settings.copy(handsFreeEnabled = false)
-            onStatusNotice("Grant Microphone permission first before enabling Hands-Free mode.")
+            settings = settings.copy(handsFreeEnabled = false, backgroundAssistantEnabled = false)
+            onStatusNotice("Grant Microphone permission first before enabling Background Voice Assistant.")
             onServiceStoppedExternally()
             return
         }
-        val startResult = JarvisVoiceService.start(appContext, "Listening for \"${settings.wakePhrase}\"")
+        val statusMsg = if (settings.wakeWordEnabled || settings.handsFreeEnabled) {
+            "Listening for \"${settings.wakePhrase}\""
+        } else {
+            "Standby — tap Talk Now to speak"
+        }
+        val startResult = JarvisVoiceService.start(appContext, statusMsg)
         if (startResult.isFailure) {
-            settings = settings.copy(handsFreeEnabled = false)
-            onStatusNotice("Android prevented background microphone service start from the current state. Open app to activate hands-free.")
+            settings = settings.copy(handsFreeEnabled = false, backgroundAssistantEnabled = false)
+            onStatusNotice("Android prevented background microphone service start from the current state. Open app to activate background voice.")
             onServiceStoppedExternally()
             return
         }
@@ -434,11 +476,15 @@ class VoiceSessionCoordinator(
 
     private fun disableHandsFreeMode() {
         stopMonitorOnly()
+        onPauseExternalWakeWord(true)
         JarvisVoiceService.stop(appContext)
         if (_phase.value == AssistantPhase.IDLE) {
             _audioLevel.value = 0f
         }
     }
+
+    private fun isPersistentStandbyEnabled(): Boolean =
+        settings.handsFreeEnabled || (settings.backgroundAssistantEnabled && settings.wakeWordEnabled)
 
     private fun triggerBargeInNow() {
         stopMonitorOnly()
@@ -519,7 +565,7 @@ class VoiceSessionCoordinator(
                         _audioLevel.value = 0f
                         setPhase(AssistantPhase.IDLE)
                         onStatusNotice(capture.reason)
-                        if (settings.handsFreeEnabled && hasMicrophonePermission()) {
+                        if (isPersistentStandbyEnabled() && hasMicrophonePermission()) {
                             startWakeWordMonitor()
                         }
                     }
@@ -551,7 +597,7 @@ class VoiceSessionCoordinator(
                                 _partialTranscript.value = ""
                                 setPhase(AssistantPhase.IDLE)
                                 onStatusNotice(sttRes.userMessage)
-                                if (settings.handsFreeEnabled && hasMicrophonePermission()) {
+                                if (isPersistentStandbyEnabled() && hasMicrophonePermission()) {
                                     startWakeWordMonitor()
                                 }
                             }
@@ -591,10 +637,10 @@ class VoiceSessionCoordinator(
                     setPhase(AssistantPhase.IDLE)
                     if (!recoverableSilence) {
                         onStatusNotice(message)
-                    } else if (!expectWakePhrase && !settings.handsFreeEnabled) {
+                    } else if (!expectWakePhrase && !isPersistentStandbyEnabled()) {
                         onStatusNotice(message)
                     }
-                    if (settings.handsFreeEnabled && hasMicrophonePermission()) {
+                    if (isPersistentStandbyEnabled() && hasMicrophonePermission()) {
                         startWakeWordMonitor()
                     }
                 }
@@ -631,7 +677,7 @@ class VoiceSessionCoordinator(
                 }
             } else {
                 setPhase(AssistantPhase.IDLE)
-                if (settings.handsFreeEnabled) {
+                if (isPersistentStandbyEnabled()) {
                     startWakeWordMonitor()
                 }
             }
@@ -779,6 +825,10 @@ class VoiceSessionCoordinator(
     }
 
     private fun startWakeWordMonitor() {
+        if (externalWakeWordActiveProvider()) {
+            onPauseExternalWakeWord(false)
+            return
+        }
         startVadLoop(duringAssistantSpeech = false) {
             scope.launch {
                 stopMonitorOnly()
@@ -897,9 +947,13 @@ class VoiceSessionCoordinator(
 
     private fun setPhase(next: AssistantPhase) {
         _phase.value = next
-        if (settings.handsFreeEnabled) {
+        if (settings.handsFreeEnabled || settings.backgroundAssistantEnabled) {
             val statusLabel = when (next) {
-                AssistantPhase.IDLE -> "Listening for \"${settings.wakePhrase}\""
+                AssistantPhase.IDLE -> if (settings.wakeWordEnabled || settings.handsFreeEnabled) {
+                    "Listening for \"${settings.wakePhrase}\""
+                } else {
+                    "Standby — tap Talk Now"
+                }
                 AssistantPhase.LISTENING -> "Listening to your command..."
                 AssistantPhase.THINKING -> "Thinking..."
                 AssistantPhase.SPEAKING -> "Speaking (speak anytime to interrupt)"

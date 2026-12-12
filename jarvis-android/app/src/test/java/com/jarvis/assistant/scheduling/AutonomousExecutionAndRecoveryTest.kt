@@ -152,7 +152,8 @@ class AutonomousExecutionAndRecoveryTest {
                 JarvisDatabaseMigrations.MIGRATION_1_2,
                 JarvisDatabaseMigrations.MIGRATION_2_3,
                 JarvisDatabaseMigrations.MIGRATION_3_4,
-                JarvisDatabaseMigrations.MIGRATION_4_5
+                JarvisDatabaseMigrations.MIGRATION_4_5,
+                JarvisDatabaseMigrations.MIGRATION_5_6
             )
             .allowMainThreadQueries()
             .build()

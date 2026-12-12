@@ -1,7 +1,9 @@
 package com.jarvis.assistant.ui.state
 
+import com.jarvis.assistant.ai.model.RoutingDiagnostics
 import com.jarvis.assistant.domain.model.AgentDefinition
 import com.jarvis.assistant.domain.model.AgentRun
+import com.jarvis.assistant.domain.model.AgentTaskCheckpoint
 import com.jarvis.assistant.domain.model.AssistantPhase
 import com.jarvis.assistant.domain.model.BrowserResearchHistoryEntry
 import com.jarvis.assistant.domain.model.CapturedKnowledgeItem
@@ -13,15 +15,19 @@ import com.jarvis.assistant.domain.model.ExecutionReturnReport
 import com.jarvis.assistant.domain.model.MemoryCategory
 import com.jarvis.assistant.domain.model.MemoryEntry
 import com.jarvis.assistant.domain.model.ModelCapability
+import com.jarvis.assistant.domain.model.ModelCostPolicy
 import com.jarvis.assistant.domain.model.NoteEntry
 import com.jarvis.assistant.domain.model.PermissionSnapshot
+import com.jarvis.assistant.domain.model.PrivacyLevel
 import com.jarvis.assistant.domain.model.ProviderConfig
 import com.jarvis.assistant.domain.model.ReminderEntry
 import com.jarvis.assistant.domain.model.ResearchActivitySummary
 import com.jarvis.assistant.domain.model.ScheduledTask
+import com.jarvis.assistant.domain.model.SelectionMode
 import com.jarvis.assistant.domain.model.SensitiveActionRequest
 import com.jarvis.assistant.domain.model.TimerEntry
 import com.jarvis.assistant.domain.model.VoiceCapability
+import com.jarvis.assistant.domain.model.VoiceDiagnosticsSnapshot
 import com.jarvis.assistant.domain.model.VoiceProviderConfig
 import com.jarvis.assistant.domain.model.VoiceSettingsUi
 import com.jarvis.assistant.domain.model.WhatsAppActionLogEntry
@@ -72,6 +78,7 @@ data class JarvisUiState(
     val executionHistory: List<ExecutionHistoryEntry> = emptyList(),
     val voiceSettings: VoiceSettingsUi = VoiceSettingsUi(),
     val voiceProviders: List<VoiceProviderConfig> = emptyList(),
+    val voiceDiagnostics: VoiceDiagnosticsSnapshot = VoiceDiagnosticsSnapshot(),
     val testingVoiceProviderId: String? = null,
     val realtimeVoiceActive: Boolean = false,
     val realtimeVoiceSupportsVision: Boolean = false,
@@ -89,7 +96,14 @@ data class JarvisUiState(
     val testingProviderId: String? = null,
     val tavilyConfigured: Boolean = false,
     val braveConfigured: Boolean = false,
-    val searchModeSummary: String = "DuckDuckGo HTML / Jsoup fallback"
+    val searchModeSummary: String = "DuckDuckGo HTML / Jsoup fallback",
+    val selectionMode: SelectionMode = SelectionMode.AUTO_ADAPTIVE,
+    val modelCostPolicy: ModelCostPolicy = ModelCostPolicy.BALANCED,
+    val privacyLevel: PrivacyLevel = PrivacyLevel.STANDARD,
+    val preferredProviderId: String? = null,
+    val recentRoutingDiagnostics: List<RoutingDiagnostics> = emptyList(),
+    val overlayReducedMotion: Boolean = false,
+    val resumableAgentCheckpoints: List<AgentTaskCheckpoint> = emptyList()
 ) {
     val activeConversation: ChatConversation?
         get() = conversations.firstOrNull { it.id == activeConversationId } ?: conversations.firstOrNull()

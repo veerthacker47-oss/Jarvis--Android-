@@ -19,6 +19,7 @@ enum class ProviderKind(
     GROQ("Groq", "https://api.groq.com/openai/v1", "llama-3.3-70b-versatile", false),
     GEMINI("Google Gemini", "https://generativelanguage.googleapis.com/v1beta", "gemini-2.5-flash", false),
     ANTHROPIC("Anthropic", "https://api.anthropic.com/v1", "claude-3-7-sonnet-latest", false),
+    DEEPSEEK("DeepSeek", "https://api.deepseek.com/v1", "deepseek-chat", false),
     OPENROUTER("OpenRouter", "https://openrouter.ai/api/v1", "openai/gpt-4o-mini", false),
     XAI_GROK("xAI / Grok", "https://api.x.ai/v1", "grok-3-mini", false),
     OMNIROUTE("OmniRoute Gateway", "http://127.0.0.1:20128/v1", "auto", true),
@@ -31,8 +32,41 @@ enum class ModelCapability(val label: String) {
     TOOL_CALLING("Tools"),
     VISION("Vision"),
     REASONING("Reasoning"),
+    STRUCTURED_OUTPUT("Structured JSON"),
     FAST_VOICE("Low-Latency Voice"),
     IMAGE_GENERATION("Image Generation")
+}
+
+enum class PrivacyLevel(val label: String) {
+    STANDARD("Standard Cloud"),
+    PRIVATE_ONLY("Privacy-Restricted Only"),
+    LOCAL_OR_TRUSTED("Local / Trusted Endpoint Only")
+}
+
+enum class ModelCostPolicy(val label: String) {
+    ANY_COST("Best Quality (Any Cost)"),
+    BALANCED("Balanced Cost & Quality"),
+    LOW_COST_ONLY("Low-Cost / Free Tier Only")
+}
+
+enum class ModelCostTier(val label: String, val rank: Int) {
+    LOW("Economy", 1),
+    BALANCED("Balanced", 2),
+    PREMIUM("Premium", 3)
+}
+
+enum class SelectionMode(val label: String) {
+    AUTO_ADAPTIVE("Automatic Adaptive"),
+    PREFERRED_PROVIDER("Preferred Provider")
+}
+
+enum class AgentTaskClass(val label: String) {
+    SIMPLE_CHAT("Simple Chat"),
+    COMPLEX_REASONING("Complex Reasoning"),
+    SCREEN_UNDERSTANDING("Screen Understanding"),
+    STRUCTURED_ACTION("Structured UI Action"),
+    RESEARCH_SYNTHESIS("Research Synthesis"),
+    LIVE_VISION_VOICE("Live Vision & Voice")
 }
 
 enum class ProviderHealthStatus(val label: String) {
@@ -75,7 +109,11 @@ data class ProviderConfig(
     val healthStatus: ProviderHealthStatus = if (keys.isEmpty()) ProviderHealthStatus.UNCONFIGURED else ProviderHealthStatus.READY,
     val lastLatencyMs: Long? = null,
     val lastStatusMessage: String? = null,
-    val omniRouteFallbackEnabled: Boolean = true
+    val omniRouteFallbackEnabled: Boolean = true,
+    val privacyLevel: PrivacyLevel = PrivacyLevel.STANDARD,
+    val costTier: ModelCostTier = ModelCostTier.BALANCED,
+    val supportsJsonMode: Boolean = true,
+    val isTrustedPrivate: Boolean = (kind == ProviderKind.OMNIROUTE || kind == ProviderKind.CUSTOM_OPENAI)
 )
 
 enum class MessageSender {
@@ -313,6 +351,40 @@ data class ExecutionHistoryEntry(
     val timestampMs: Long = System.currentTimeMillis()
 )
 
+enum class BackgroundVoiceServiceState(val label: String) {
+    STOPPED("Stopped"),
+    RUNNING("Listening"),
+    PAUSED("Paused"),
+    BLOCKED("Blocked / Recoverable")
+}
+
+enum class WakeWordEngineState(val label: String) {
+    INACTIVE("Inactive"),
+    ACTIVE_OFFLINE_VERIFIER("On-device VAD + Offline Verifier"),
+    ACTIVE_LOCAL_VAD_FALLBACK("On-device VAD + Local Verifier"),
+    PAUSED_MIC_CONTENTION("Paused (Mic in use)"),
+    PAUSED_BY_USER("Paused by user"),
+    SCREEN_OFF_RESTRICTED("Screen-off OS restricted"),
+    UNAVAILABLE("Unavailable")
+}
+
+data class VoiceDiagnosticsSnapshot(
+    val serviceState: BackgroundVoiceServiceState = BackgroundVoiceServiceState.STOPPED,
+    val wakeEngineState: WakeWordEngineState = WakeWordEngineState.INACTIVE,
+    val wakeEngineDetail: String = "Background assistant disabled.",
+    val offlineSpeechAvailable: Boolean = false,
+    val micPermissionGranted: Boolean = false,
+    val ignoringBatteryOptimizations: Boolean = false,
+    val pausedByUser: Boolean = false,
+    val screenOffListeningNote: String = "Local audio works while foreground service has mic access; Android/Samsung One UI may suspend capture in deep screen-off.",
+    val lastListeningSessionMs: Long? = null,
+    val lastListeningOutcome: String = "No background listening session recorded yet.",
+    val lastUnlockGreetingMs: Long? = null,
+    val lastUnlockGreetingStatus: String = "No unlock greeting triggered yet.",
+    val lastDiagnosticEvent: String = "Ready",
+    val rebootRecoveryNotice: String? = null
+)
+
 data class VoiceSettingsUi(
     val handsFreeEnabled: Boolean = false,
     val wakePhrase: String = "Hey JARVIS",
@@ -327,10 +399,16 @@ data class VoiceSettingsUi(
     val languageTag: String = "en-US",
     val audioQuality: VoiceAudioQuality = VoiceAudioQuality.HIGH,
     val autoFallbackEnabled: Boolean = true,
-    val androidNativeFallbackEnabled: Boolean = true
+    val androidNativeFallbackEnabled: Boolean = true,
+    val backgroundAssistantEnabled: Boolean = false,
+    val wakeWordEnabled: Boolean = false,
+    val unlockGreetingEnabled: Boolean = false,
+    val unlockGreetingText: String = DEFAULT_UNLOCK_GREETING,
+    val unlockGreetingCooldownMinutes: Int = 15
 ) {
     companion object {
         const val VOICE_PROVIDER_ANDROID_NATIVE_ID = "voice_android_native"
+        const val DEFAULT_UNLOCK_GREETING = "Welcome back. J.A.R.V.I.S. is ready."
     }
 }
 
@@ -353,3 +431,22 @@ data class PermissionSnapshot(
     val awarenessPausedUntilMs: Long = 0L,
     val authorizedAwarenessPackages: Set<String> = emptySet()
 )
+
+data class AgentTaskCheckpoint(
+    val taskId: String = UUID.randomUUID().toString(),
+    val goal: String,
+    val planJson: String = "[]",
+    val completedStepsJson: String = "[]",
+    val currentStepIndex: Int = 0,
+    val lastScreenDigest: String = "",
+    val lastScreenStateVersion: Long = 0L,
+    val lastActionJson: String = "",
+    val lastActionOutcome: String = "",
+    val activeProviderName: String = "",
+    val activeModelId: String = "",
+    val pendingApprovalJson: String? = null,
+    val status: AgentRunStatus = AgentRunStatus.RUNNING,
+    val sequenceCounter: Int = 0,
+    val updatedAtMs: Long = System.currentTimeMillis()
+)
+

@@ -47,6 +47,7 @@ class ChatToolExecutor(
     private val agentRegistry: AgentRegistry,
     private val agentOrchestrator: AgentOrchestrator,
     private val imageGenClient: ImageGenerationClient,
+    private val jarvisAgentEngine: JarvisAgentEngine? = null,
     private val onApprovalStateChanged: (SensitiveActionRequest?) -> Unit = {}
 ) {
     private val json = Json { ignoreUnknownKeys = true }
@@ -153,6 +154,14 @@ class ChatToolExecutor(
                 "goal" to "Detailed research, Deep Research, or specialist agent objective",
                 "agent" to "Optional specialist agent name or ID (e.g. 'Research Agent', 'AI News Research Agent')",
                 "delay_minutes" to "Optional delay in minutes ('0' for immediate background start)"
+            )
+        ),
+        AiToolSpec(
+            name = "AUTONOMOUS_DEVICE_AGENT",
+            description = "Execute a closed-loop multi-step Android UI automation task across apps (observe screen -> plan next action -> validate safety -> visual Panda overlay & user approval -> execute & checkpoint).",
+            parametersSchema = schemaObject(
+                "goal" to "Clear multi-step phone/app objective to accomplish",
+                "summary" to "Short description for user confirmation & status display"
             )
         )
     )
@@ -369,6 +378,27 @@ class ChatToolExecutor(
                     delayMinutes = delayMinutes
                 )
                 ChatToolOutcome(true, result)
+            }
+
+            "AUTONOMOUS_DEVICE_AGENT" -> {
+                val engine = jarvisAgentEngine
+                    ?: return ChatToolOutcome(false, "Autonomous device agent engine is not initialized.")
+                val goal = args.stringField("goal") ?: args.stringField("summary")
+                    ?: return ChatToolOutcome(false, "Missing 'goal' parameter for AUTONOMOUS_DEVICE_AGENT.")
+                val approved = requestUserApproval(
+                    category = SensitiveCategory.EXTERNAL_ACTION,
+                    summary = args.stringField("summary") ?: "Run closed-loop UI automation: $goal",
+                    target = "Active Device UI",
+                    toolLabel = ToolId.ACCESSIBILITY_UI.label
+                )
+                if (!approved) {
+                    return ChatToolOutcome(false, "User declined starting autonomous device agent.")
+                }
+                val result = engine.executeGoal(goal = goal)
+                ChatToolOutcome(
+                    success = result.status == AgentRunStatus.COMPLETED,
+                    output = "[${result.status.label}] (${result.stepsExecuted} step(s), ${result.lastProviderName}/${result.lastModelId}): ${SecretRedactor.redact(result.summary)}"
+                )
             }
 
             else -> ChatToolOutcome(false, "Unsupported chat tool '$cleanName'.")

@@ -3,6 +3,8 @@ package com.jarvis.assistant.ai.routing
 import android.content.Context
 import com.jarvis.assistant.domain.model.ApiKeyEntry
 import com.jarvis.assistant.domain.model.ModelCapability
+import com.jarvis.assistant.domain.model.ModelCostTier
+import com.jarvis.assistant.domain.model.PrivacyLevel
 import com.jarvis.assistant.domain.model.ProviderConfig
 import com.jarvis.assistant.domain.model.ProviderHealthStatus
 import com.jarvis.assistant.domain.model.ProviderKind
@@ -50,15 +52,19 @@ class ProviderRepository(
         displayName: String,
         endpointUrl: String,
         defaultModel: String,
-        voiceModel: String,
-        visionModel: String,
-        reasoningModel: String,
+        voiceModel: String = defaultModel,
+        visionModel: String = defaultModel,
+        reasoningModel: String = defaultModel,
         imageGenerationModel: String = "",
         capabilities: Set<ModelCapability>,
         priority: Int,
         apiKeyInput: String?,
         apiKeyLabel: String = "Primary Key",
-        omniRouteFallback: Boolean = true
+        omniRouteFallback: Boolean = true,
+        privacyLevel: PrivacyLevel = PrivacyLevel.STANDARD,
+        costTier: ModelCostTier = ModelCostTier.BALANCED,
+        supportsJsonMode: Boolean = true,
+        isTrustedPrivate: Boolean = (kind == ProviderKind.OMNIROUTE || kind == ProviderKind.CUSTOM_OPENAI)
     ): ProviderConfig {
         val cleanName = displayName.trim().ifEmpty { kind.displayTitle }
         val cleanEndpoint = endpointUrl.trim().ifEmpty { kind.defaultEndpoint }
@@ -98,7 +104,11 @@ class ProviderRepository(
                             priority = priority.coerceAtLeast(1),
                             keys = mergedKeys,
                             healthStatus = deriveHealth(mergedKeys, provider.healthStatus),
-                            omniRouteFallbackEnabled = omniRouteFallback
+                            omniRouteFallbackEnabled = omniRouteFallback,
+                            privacyLevel = privacyLevel,
+                            costTier = costTier,
+                            supportsJsonMode = supportsJsonMode,
+                            isTrustedPrivate = isTrustedPrivate
                         ).also { savedConfig = it }
                     } else {
                         provider
@@ -120,7 +130,11 @@ class ProviderRepository(
                     enabled = true,
                     keys = keys,
                     healthStatus = if (keys.isNotEmpty()) ProviderHealthStatus.READY else ProviderHealthStatus.UNCONFIGURED,
-                    omniRouteFallbackEnabled = omniRouteFallback
+                    omniRouteFallbackEnabled = omniRouteFallback,
+                    privacyLevel = privacyLevel,
+                    costTier = costTier,
+                    supportsJsonMode = supportsJsonMode,
+                    isTrustedPrivate = isTrustedPrivate
                 )
                 savedConfig = created
                 current + created
@@ -210,6 +224,14 @@ class ProviderRepository(
         mutateLocked { current ->
             current.map { p ->
                 if (p.id == providerId) p.copy(enabled = !p.enabled) else p
+            }
+        }
+    }
+
+    fun setProviderEnabled(providerId: String, enabled: Boolean) {
+        mutateLocked { current ->
+            current.map { p ->
+                if (p.id == providerId) p.copy(enabled = enabled) else p
             }
         }
     }
@@ -416,12 +438,19 @@ private data class ProviderConfigDto(
     val healthStatus: String,
     val lastLatencyMs: Long? = null,
     val lastStatusMessage: String? = null,
-    val omniRouteFallbackEnabled: Boolean = true
+    val omniRouteFallbackEnabled: Boolean = true,
+    val privacyLevel: String = PrivacyLevel.STANDARD.name,
+    val costTier: String = ModelCostTier.BALANCED.name,
+    val supportsJsonMode: Boolean = true,
+    val isTrustedPrivate: Boolean? = null
 ) {
     fun toDomain(): ProviderConfig {
         val parsedKind = runCatching { ProviderKind.valueOf(kind) }.getOrDefault(ProviderKind.CUSTOM_OPENAI)
         val parsedCaps = capabilities.mapNotNull { runCatching { ModelCapability.valueOf(it) }.getOrNull() }.toSet()
         val parsedHealth = runCatching { ProviderHealthStatus.valueOf(healthStatus) }.getOrDefault(ProviderHealthStatus.READY)
+        val parsedPrivacy = runCatching { PrivacyLevel.valueOf(privacyLevel) }.getOrDefault(PrivacyLevel.STANDARD)
+        val parsedCost = runCatching { ModelCostTier.valueOf(costTier) }.getOrDefault(ModelCostTier.BALANCED)
+        val trustedDefault = parsedKind == ProviderKind.OMNIROUTE || parsedKind == ProviderKind.CUSTOM_OPENAI
         return ProviderConfig(
             id = id,
             kind = parsedKind,
@@ -439,7 +468,11 @@ private data class ProviderConfigDto(
             healthStatus = parsedHealth,
             lastLatencyMs = lastLatencyMs,
             lastStatusMessage = lastStatusMessage,
-            omniRouteFallbackEnabled = omniRouteFallbackEnabled
+            omniRouteFallbackEnabled = omniRouteFallbackEnabled,
+            privacyLevel = parsedPrivacy,
+            costTier = parsedCost,
+            supportsJsonMode = supportsJsonMode,
+            isTrustedPrivate = isTrustedPrivate ?: trustedDefault
         )
     }
 
@@ -461,7 +494,11 @@ private data class ProviderConfigDto(
             healthStatus = config.healthStatus.name,
             lastLatencyMs = config.lastLatencyMs,
             lastStatusMessage = config.lastStatusMessage,
-            omniRouteFallbackEnabled = config.omniRouteFallbackEnabled
+            omniRouteFallbackEnabled = config.omniRouteFallbackEnabled,
+            privacyLevel = config.privacyLevel.name,
+            costTier = config.costTier.name,
+            supportsJsonMode = config.supportsJsonMode,
+            isTrustedPrivate = config.isTrustedPrivate
         )
     }
 }

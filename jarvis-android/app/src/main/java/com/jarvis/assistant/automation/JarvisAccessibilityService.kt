@@ -157,7 +157,8 @@ class JarvisAccessibilityService : AccessibilityService() {
                         isExpandable = isExpandableNode,
                         isCheckedOrSelected = isCheckedSelected,
                         hintText = cleanHint,
-                        nodeRole = role
+                        nodeRole = role,
+                        enabled = node.isEnabled
                     )
                 )
             }
@@ -171,17 +172,26 @@ class JarvisAccessibilityService : AccessibilityService() {
 
         traverse(root)
         val pkg = root.packageName?.toString().orEmpty().ifBlank { "unknown" }
+        val dm = resources.displayMetrics
+        val version = AccessibilityBridge.nextScreenStateVersion()
         val snap = ScreenTreeSnapshot(
             packageName = pkg,
             nodes = nodes,
             truncatedCount = truncated,
-            containsSensitiveFields = hasPassword
+            containsSensitiveFields = hasPassword,
+            screenStateVersion = version,
+            screenWidthPx = dm.widthPixels,
+            screenHeightPx = dm.heightPixels
         )
         AccessibilityBridge.updateLatestSnapshot(snap)
         return snap
     }
 
-    internal suspend fun tapElement(query: String): AccessibilityActionOutcome {
+    internal suspend fun tapElement(
+        query: String,
+        elementId: String? = null,
+        nodeIndex: Int? = null
+    ): AccessibilityActionOutcome {
         val before = captureSnapshotInternal()
             ?: return AccessibilityActionOutcome(false, "No active window available for inspection.")
 
@@ -195,41 +205,54 @@ class JarvisAccessibilityService : AccessibilityService() {
         val root = rootInActiveWindow
             ?: return AccessibilityActionOutcome(false, "Accessibility root window detached.")
 
-        val matched = findBestMatchingNode(root, query)
-            ?: return AccessibilityActionOutcome(false, "No visible UI element matched '$query'.")
+        val snapshotTarget = before.findNodeByTarget(elementId = elementId, label = query, nodeIndex = nodeIndex)
+        if (snapshotTarget != null && !snapshotTarget.enabled) {
+            return AccessibilityActionOutcome(
+                false,
+                "Target '${snapshotTarget.displayLabel()}' is currently disabled on screen."
+            )
+        }
 
+        val matched = findBestMatchingNode(root, elementId ?: query)
+            ?: snapshotTarget?.let { findNodeNearBounds(root, it.bounds) }
+            ?: return AccessibilityActionOutcome(false, "No visible UI element matched '${elementId ?: query}'.")
+
+        if (!matched.isEnabled) {
+            return AccessibilityActionOutcome(false, "Matched UI element '${elementId ?: query}' is disabled.")
+        }
+
+        val rect = Rect()
+        matched.getBoundsInScreen(rect)
         var dispatched = false
         val clickableAncestor = findClickableTarget(matched)
-        if (clickableAncestor != null) {
+        if (clickableAncestor != null && clickableAncestor.isEnabled) {
             dispatched = clickableAncestor.performAction(AccessibilityNodeInfo.ACTION_CLICK)
         }
 
-        if (!dispatched) {
-            val rect = Rect()
-            matched.getBoundsInScreen(rect)
-            if (!rect.isEmpty) {
-                dispatched = performGestureTap(rect.exactCenterX(), rect.exactCenterY())
-            }
+        if (!dispatched && !rect.isEmpty) {
+            dispatched = performGestureTap(rect.exactCenterX(), rect.exactCenterY())
         }
 
         if (!dispatched) {
-            return AccessibilityActionOutcome(false, "Target '$query' rejected both click action and gesture tap.")
+            return AccessibilityActionOutcome(false, "Target '${elementId ?: query}' rejected both click action and gesture tap.")
         }
 
         delay(VERIFY_DELAY_MS)
         val after = captureSnapshotInternal()
         val stateChanged = after == null ||
             after.packageName != before.packageName ||
-            after.nodes.map { it.displayLabel() } != before.nodes.map { it.displayLabel() }
+            after.digestHash != before.digestHash
 
         return AccessibilityActionOutcome(
             success = true,
             message = if (stateChanged) {
-                "Tapped '$query' and verified screen transition (${before.packageName} -> ${after?.packageName ?: "updated"})."
+                "Tapped '${elementId ?: query}' and verified screen transition (${before.packageName} -> ${after?.packageName ?: "updated"})."
             } else {
-                "Dispatched tap on '$query'; screen layout appears unchanged (may be an inline selection or animation)."
+                "Dispatched tap on '${elementId ?: query}'; screen layout appears unchanged (may be an inline selection or animation)."
             },
-            verifiedSnapshot = after
+            verifiedSnapshot = after,
+            executedX = if (!rect.isEmpty) rect.exactCenterX() else null,
+            executedY = if (!rect.isEmpty) rect.exactCenterY() else null
         )
     }
 
@@ -254,7 +277,46 @@ class JarvisAccessibilityService : AccessibilityService() {
         return AccessibilityActionOutcome(
             success = true,
             message = "Tapped at (${x.toInt()}, ${y.toInt()}). Current app: ${after?.packageName ?: before?.packageName ?: "unknown"}.",
-            verifiedSnapshot = after
+            verifiedSnapshot = after,
+            executedX = x,
+            executedY = y
+        )
+    }
+
+    internal suspend fun performSwipeCoordinates(
+        x1: Float,
+        y1: Float,
+        x2: Float,
+        y2: Float
+    ): AccessibilityActionOutcome {
+        val dm = resources.displayMetrics
+        if (x1 < 0f || y1 < 0f || x2 < 0f || y2 < 0f ||
+            x1 > dm.widthPixels || x2 > dm.widthPixels ||
+            y1 > dm.heightPixels || y2 > dm.heightPixels
+        ) {
+            return AccessibilityActionOutcome(
+                false,
+                "Swipe coordinates (${x1.toInt()},${y1.toInt()} -> ${x2.toInt()},${y2.toInt()}) exceed display bounds (${dm.widthPixels}x${dm.heightPixels})."
+            )
+        }
+        val before = captureSnapshotInternal()
+        val ok = performGestureSwipe(x1, y1, x2, y2)
+        if (!ok) {
+            return AccessibilityActionOutcome(false, "System cancelled swipe gesture.")
+        }
+        delay(VERIFY_DELAY_MS)
+        val after = captureSnapshotInternal()
+        val changed = after != null && before != null && after.digestHash != before.digestHash
+        return AccessibilityActionOutcome(
+            success = true,
+            message = if (changed) {
+                "Swiped (${x1.toInt()},${y1.toInt()} -> ${x2.toInt()},${y2.toInt()}) and verified viewport update."
+            } else {
+                "Executed swipe (${x1.toInt()},${y1.toInt()} -> ${x2.toInt()},${y2.toInt()})."
+            },
+            verifiedSnapshot = after,
+            executedX = x2,
+            executedY = y2
         )
     }
 
@@ -624,6 +686,7 @@ class JarvisAccessibilityService : AccessibilityService() {
                 resId.contains(q) -> score = 40
             }
             if (score > Int.MIN_VALUE) {
+                if (node.isEnabled) score += 25
                 if (node.isClickable) score += 20
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && node.isHeading) score += 5
                 if (score > bestScore) {
@@ -636,6 +699,23 @@ class JarvisAccessibilityService : AccessibilityService() {
             }
         }
         return bestNode
+    }
+
+    private fun findNodeNearBounds(root: AccessibilityNodeInfo, bounds: UiNodeBounds): AccessibilityNodeInfo? {
+        val queue = ArrayDeque<AccessibilityNodeInfo>()
+        queue.add(root)
+        val rect = Rect()
+        while (queue.isNotEmpty()) {
+            val node = queue.removeFirst()
+            node.getBoundsInScreen(rect)
+            if (rect.left == bounds.left && rect.top == bounds.top && rect.right == bounds.right && rect.bottom == bounds.bottom) {
+                return node
+            }
+            for (i in 0 until node.childCount) {
+                node.getChild(i)?.let { queue.add(it) }
+            }
+        }
+        return null
     }
 
     private fun findExpandableNodes(root: AccessibilityNodeInfo): List<AccessibilityNodeInfo> {
@@ -724,7 +804,9 @@ class JarvisAccessibilityService : AccessibilityService() {
 data class AccessibilityActionOutcome(
     val success: Boolean,
     val message: String,
-    val verifiedSnapshot: ScreenTreeSnapshot? = null
+    val verifiedSnapshot: ScreenTreeSnapshot? = null,
+    val executedX: Float? = null,
+    val executedY: Float? = null
 )
 
 sealed class ScreenshotOutcome {
@@ -750,8 +832,12 @@ object AccessibilityBridge {
     private val _observationEvents = MutableSharedFlow<ScreenObservationEvent>(extraBufferCapacity = 32)
     val observationEvents: SharedFlow<ScreenObservationEvent> = _observationEvents.asSharedFlow()
 
+    private val versionCounter = java.util.concurrent.atomic.AtomicLong(1L)
+
     @Volatile
     private var serviceRef: WeakReference<JarvisAccessibilityService>? = null
+
+    fun nextScreenStateVersion(): Long = versionCounter.getAndIncrement()
 
     fun attach(service: JarvisAccessibilityService) {
         serviceRef = WeakReference(service)
@@ -789,16 +875,26 @@ object AccessibilityBridge {
         return AccessibilityActionOutcome(true, snap.toCompactSummary(), snap)
     }
 
-    suspend fun tapElement(query: String): AccessibilityActionOutcome {
+    suspend fun tapElement(
+        query: String,
+        elementId: String? = null,
+        nodeIndex: Int? = null
+    ): AccessibilityActionOutcome {
         val svc = serviceRef?.get()
             ?: return AccessibilityActionOutcome(false, "Accessibility Service disconnected before tap.")
-        return svc.tapElement(query)
+        return svc.tapElement(query = query, elementId = elementId, nodeIndex = nodeIndex)
     }
 
     suspend fun tapCoordinates(x: Float, y: Float): AccessibilityActionOutcome {
         val svc = serviceRef?.get()
             ?: return AccessibilityActionOutcome(false, "Accessibility Service disconnected before coordinate tap.")
         return svc.tapCoordinates(x, y)
+    }
+
+    suspend fun swipe(x1: Float, y1: Float, x2: Float, y2: Float): AccessibilityActionOutcome {
+        val svc = serviceRef?.get()
+            ?: return AccessibilityActionOutcome(false, "Accessibility Service disconnected before swipe.")
+        return svc.performSwipeCoordinates(x1, y1, x2, y2)
     }
 
     suspend fun typeText(targetQuery: String?, text: String): AccessibilityActionOutcome {

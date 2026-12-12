@@ -5,6 +5,7 @@ import com.jarvis.assistant.ai.model.AiCompletionResponse
 import com.jarvis.assistant.ai.model.AiRole
 import com.jarvis.assistant.ai.model.AiToolCall
 import com.jarvis.assistant.ai.model.ConnectionTestResult
+import com.jarvis.assistant.ai.model.TokenUsage
 import com.jarvis.assistant.domain.model.ProviderConfig
 import com.jarvis.assistant.security.SecretRedactor
 import kotlinx.coroutines.Dispatchers
@@ -73,6 +74,7 @@ class GeminiClient(
 
                 val textBuilder = StringBuilder()
                 val toolCalls = mutableListOf<AiToolCall>()
+                var tokenUsage: TokenUsage? = null
 
                 BufferedReader(InputStreamReader(body.byteStream(), Charsets.UTF_8)).use { reader ->
                     var line: String?
@@ -83,6 +85,15 @@ class GeminiClient(
                         if (data.isEmpty() || data == "[DONE]") continue
 
                         val root = runCatching { json.parseToJsonElement(data).jsonObject }.getOrNull() ?: continue
+                        root["usageMetadata"]?.jsonObject?.let { um ->
+                            val prompt = um["promptTokenCount"]?.jsonPrimitive?.contentOrNull?.toIntOrNull() ?: 0
+                            val completion = um["candidatesTokenCount"]?.jsonPrimitive?.contentOrNull?.toIntOrNull() ?: 0
+                            val total = um["totalTokenCount"]?.jsonPrimitive?.contentOrNull?.toIntOrNull() ?: (prompt + completion)
+                            if (prompt > 0 || completion > 0 || total > 0) {
+                                tokenUsage = TokenUsage(prompt, completion, total)
+                            }
+                        }
+
                         val candidates = root["candidates"]?.jsonArray ?: continue
                         val parts = candidates.firstOrNull()?.jsonObject
                             ?.get("content")?.jsonObject
@@ -120,7 +131,8 @@ class GeminiClient(
                     providerName = provider.displayName,
                     modelId = modelId,
                     keyId = keyId,
-                    latencyMs = System.currentTimeMillis() - started
+                    latencyMs = System.currentTimeMillis() - started,
+                    usage = tokenUsage
                 )
             }
         } catch (e: Exception) {
@@ -289,6 +301,9 @@ class GeminiClient(
             buildJsonObject {
                 put("temperature", request.temperature)
                 put("maxOutputTokens", request.maxTokens)
+                if (request.requireStructuredJsonOutput && request.tools.isEmpty()) {
+                    put("responseMimeType", "application/json")
+                }
             }
         )
     }
